@@ -234,9 +234,15 @@ struct AccountItems: View {
             Button("Unlock \(locked)…") { accounts.unlock(locked) }
         } else if let broken = brokenProfile {
             Divider()
-            Text("\(broken) cannot sign in — its token was rejected")
-            Button("Replace \(broken)'s Token…") {
-                ClaudeCommands.addProfile(accounts: accounts, tabs: tabs)
+            if accounts.status(of: broken).isOrganizationRefusal {
+                // A new token would be refused the same way; the account comes
+                // back by itself once its subscription does.
+                Text("\(broken) has no Claude subscription access — sessions on it fail")
+            } else {
+                Text("\(broken) cannot sign in — its token was rejected")
+                Button("Replace \(broken)'s Token…") {
+                    ClaudeCommands.addProfile(accounts: accounts, tabs: tabs)
+                }
             }
         }
 
@@ -294,6 +300,7 @@ struct AccountItems: View {
     private func menuLabel(for profile: String) -> String {
         let status = accounts.status(of: profile)
         if status.locked { return "\u{1F512}  \(profile) — locked in the keychain" }
+        if status.isOrganizationRefusal { return "\u{26D4}  \(profile) — no subscription access" }
         if status.problem != nil { return "\u{26D4}  \(profile) — token rejected" }
         if status.isChecking { return "\u{26AA}  \(profile) — checking…" }
 

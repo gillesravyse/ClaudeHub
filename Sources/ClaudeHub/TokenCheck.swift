@@ -68,7 +68,13 @@ enum TokenCheck {
     /// limits, so `count_tokens` comes back with no rate-limit headers at all.
     /// This asks the cheapest question there is, one token in and one out, and
     /// reads the limits off the answer.
-    static func limits(token: String, completion: @escaping ([String: String]) -> Void) {
+    ///
+    /// A refusal comes back as such rather than as "no headers". An account
+    /// whose subscription has lapsed answers 403 "OAuth authentication is
+    /// currently not allowed for this organization" from then on, and treating
+    /// that like a dropped connection kept its last numbers on screen, and in
+    /// the "most room" comparison, for as long as the app ran.
+    static func limits(token: String, completion: @escaping (LimitsReading) -> Void) {
         var request = self.request(messages, token: token)
         request.timeoutInterval = 30
         request.httpBody = try? JSONSerialization.data(withJSONObject: [
@@ -81,9 +87,9 @@ enum TokenCheck {
         ])
 
         URLSession.shared.dataTask(with: request) { data, response, _ in
-            var headers: [String: String] = [:]
+            var reading = LimitsReading.headers([:])
             if let http = response as? HTTPURLResponse {
-                headers = rateLimits(in: http)
+                let headers = rateLimits(in: http)
                 // Every read is written down, not only the empty ones. A number
                 // that looks wrong on screen can only be answered against what
                 // the API actually said at that moment — guessing at it
@@ -92,9 +98,33 @@ enum TokenCheck {
                 log(status: http.statusCode, response: http,
                     error: headers.isEmpty ? message(in: data) : nil,
                     limits: headers)
+                reading = .headers(headers)
+                if headers.isEmpty, http.statusCode == 401 || http.statusCode == 403 {
+                    let why = message(in: data)
+                    if !(why.map(isScopeComplaint) ?? false) {
+                        reading = .refused(why ?? "The API refused this account (\(http.statusCode)).")
+                    }
+                }
             }
-            DispatchQueue.main.async { completion(headers) }
+            DispatchQueue.main.async { completion(reading) }
         }.resume()
+    }
+
+    /// What one limits read came back with.
+    enum LimitsReading {
+        /// The API answered. Usually with the limits; an answer without them
+        /// (an outage, a timeout) says nothing about the account.
+        case headers([String: String])
+        /// The API will not run this account: the token is no good, or the
+        /// organisation behind it may no longer use it.
+        case refused(String)
+    }
+
+    /// The API's own wording when the token is fine but the organisation
+    /// behind it may no longer use Claude Code with it — what a subscription
+    /// that ended, or was switched off, looks like from here.
+    static func isOrganizationRefusal(_ message: String) -> Bool {
+        message.lowercased().contains("not allowed for this organization")
     }
 
     // MARK: - Asking
