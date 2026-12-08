@@ -49,10 +49,18 @@ struct ProfileStatus: Equatable {
     var checkedAt: Date?
     var isChecking = false
 
+    /// The token is fine, but the organisation behind it may no longer use it:
+    /// a subscription that ended or was switched off. A new token will not
+    /// help; renewing will, and the next limits read notices on its own.
+    var isOrganizationRefusal: Bool {
+        !locked && problem.map(TokenCheck.isOrganizationRefusal) == true
+    }
+
     /// One line for the menu and the tooltip.
     var summary: String {
         if isChecking { return "Checking…" }
         if locked, let problem { return problem }
+        if isOrganizationRefusal, let problem { return "No subscription access — \(problem)" }
         if let problem { return "Token rejected — \(problem)" }
         if let unverified { return "Not checked — \(unverified)" }
         return "Token saved"
@@ -251,17 +259,34 @@ final class AccountStore: ObservableObject {
         if !force, let last = lastLimitsPoll,
            Date().timeIntervalSince(last) < limitsInterval { return }
         lastLimitsPoll = Date()
-        for profile in tokenProfiles where status(of: profile).problem == nil {
+        // Refused accounts are asked too: a renewed subscription should bring
+        // an account back on its own, not wait for Re-check or a relaunch.
+        for profile in tokenProfiles where !status(of: profile).locked {
             guard let token = TokenStore.cachedToken(for: profile) else { continue }
-            TokenCheck.limits(token: token) { [weak self] headers in
+            TokenCheck.limits(token: token) { [weak self] reading in
                 guard let self else { return }
-                let windows = UsageStore.windows(from: headers)
-                guard windows.session != nil || windows.week != nil else { return }
                 var status = self.status(of: profile)
-                status.session = windows.session
-                status.week = windows.week
-                status.limitsAt = Date()
-                self.setStatus(status, for: profile, persist: false)
+                switch reading {
+                case .refused(let why):
+                    // The last numbers it gave are history, and leaving them up
+                    // is how an account nobody can use came out as "most room".
+                    status.problem = why
+                    status.session = nil
+                    status.week = nil
+                    status.limitsAt = Date()
+                    self.setStatus(status, for: profile)
+                case .headers(let headers):
+                    let windows = UsageStore.windows(from: headers)
+                    guard windows.session != nil || windows.week != nil else { return }
+                    // Limits came back, so the account runs again, whatever
+                    // stopped it before.
+                    let wasRefused = status.problem != nil
+                    status.problem = nil
+                    status.session = windows.session
+                    status.week = windows.week
+                    status.limitsAt = Date()
+                    self.setStatus(status, for: profile, persist: wasRefused)
+                }
             }
         }
     }
