@@ -7,7 +7,7 @@ import Foundation
 /// is cut at the edge and carried on at the start of the next row, behind the
 /// same indentation. For the terminal those are two separate lines: nothing
 /// marks the second as the rest of the first. Reading only the row under the
-/// pointer then gives half a path, `…/app_overzi` or `cht.png`, and neither
+/// pointer then gives half a path, `…/long_file_na` or `me.png`, and neither
 /// exists.
 ///
 /// So a piece is followed onto the next row when it runs to the edge with
