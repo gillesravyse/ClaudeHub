@@ -229,8 +229,16 @@ textarea::placeholder { color: var(--muted); }
 .sheet { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 15; display: flex; align-items: flex-end; justify-content: center; }
 .sheet-card {
   width: 100%; max-width: 560px; max-height: 85vh; overflow-y: auto; background: var(--bg); border-radius: 16px 16px 0 0;
-  padding: 16px 16px calc(env(safe-area-inset-bottom) + 16px);
+  padding: 16px 16px calc(env(safe-area-inset-bottom) + 16px); overscroll-behavior: contain;
+  transition: transform .26s cubic-bezier(.16, 1, .3, 1);
 }
+/* On a phone a sheet rises from the bottom and goes back down under a
+   finger: the bar on top says it can. */
+.grabber { width: 36px; height: 5px; border-radius: 3px; margin: -6px auto 12px; background: color-mix(in srgb, var(--fg) 24%, transparent); }
+.sheet:not([hidden]) .sheet-card { animation: rise .32s cubic-bezier(.16, 1, .3, 1); }
+@keyframes rise { from { transform: translateY(40%); opacity: .6; } }
+body.wide .grabber { display: none; }
+body.wide .sheet:not([hidden]) .sheet-card { animation: none; }
 .sheet-card h2 { margin: 0; font-size: 17px; }
 .lede { font-size: 13px; color: var(--muted); margin: 3px 0 10px; }
 
@@ -529,7 +537,7 @@ body.wide .sheet .plain { display: none; }
 </div>
 
 <div class="sheet" id="newSheet" hidden>
-  <div class="sheet-card">
+  <div class="sheet-card"><div class="grabber" aria-hidden="true"></div>
     <h2>New session</h2>
     <div class="lede">In which project? It opens on the Mac, on the account in use.</div>
     <input class="search" id="newSearch" type="search" placeholder="Search projects" autocomplete="off" style="width:100%;margin-top:10px">
@@ -539,7 +547,7 @@ body.wide .sheet .plain { display: none; }
 </div>
 
 <div class="sheet" id="sheet" hidden>
-  <div class="sheet-card">
+  <div class="sheet-card"><div class="grabber" aria-hidden="true"></div>
     <h2>Accounts</h2>
     <div class="lede">New and restarted sessions use the account you pick. Open ones stay on theirs until you move them.</div>
     <div id="accountList"></div>
@@ -1118,6 +1126,44 @@ document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
   for (const sheet of document.querySelectorAll('.sheet')) sheet.hidden = true;
 });
+
+// A sheet on a phone goes away the way it came: pulled down from its top.
+// Only a pull that starts with the list at its top and goes down moves the
+// sheet; anything else scrolls the list inside it, as before.
+for (const sheet of document.querySelectorAll('.sheet')) {
+  const card = sheet.querySelector('.sheet-card');
+  let pull = null;
+  const settle = (close) => {
+    card.style.transition = '';
+    if (!close) { card.style.transform = ''; return; }
+    card.style.transform = 'translateY(100%)';
+    setTimeout(() => { sheet.hidden = true; card.style.transform = ''; }, 220);
+  };
+  card.addEventListener('touchstart', (event) => {
+    pull = !isWide() && event.touches.length === 1 && card.scrollTop <= 0
+      ? { y: event.touches[0].clientY, at: Date.now(), dy: 0, moving: false } : null;
+  }, { passive: true });
+  card.addEventListener('touchmove', (event) => {
+    if (!pull) return;
+    const dy = event.touches[0].clientY - pull.y;
+    // Up first is a scroll through the list: the sheet stays.
+    if (!pull.moving && dy < 0) { pull = null; return; }
+    if (!pull.moving && dy < 6) return;
+    pull.moving = true;
+    pull.dy = Math.max(0, dy);
+    event.preventDefault();
+    card.style.transition = 'none';
+    card.style.transform = `translateY(${pull.dy}px)`;
+  }, { passive: false });
+  const end = () => {
+    if (!pull) return;
+    const { dy, at, moving } = pull;
+    pull = null;
+    if (moving) settle(dy > 110 || (dy > 40 && Date.now() - at < 260));
+  };
+  card.addEventListener('touchend', end);
+  card.addEventListener('touchcancel', () => { pull = null; settle(false); });
+}
 $('#accountList').addEventListener('click', async (event) => {
   const row = event.target.closest('.account');
   if (!row) return;
