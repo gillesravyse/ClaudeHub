@@ -34,6 +34,9 @@ final class PasteMemory {
         case paste(String)
         /// Put on the clipboard and taken with ⌃V.
         case image(URL)
+        /// Typed the way a person types — a message from the phone — so it
+        /// is not taken for a paste. See `TerminalManager.type`.
+        case typed(String)
     }
 
     /// Stand-ins this tab's prompt can hold, and what each one really is.

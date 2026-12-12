@@ -49,6 +49,8 @@ final class TerminalManager: NSObject, ObservableObject {
         /// A message from the phone rather than a draft being put back: it
         /// goes into whatever the prompt holds, and Return sends it at the end.
         var sends = false
+        /// Text is being typed in, a little at a time; the next step waits.
+        var typing = false
     }
 
     /// How long an image gets to arrive before the file path is typed instead.
@@ -835,7 +837,7 @@ final class TerminalManager: NSObject, ObservableObject {
     /// and Claude Code fetches it in its own time, so that step ends the pass
     /// and the next one picks it up when the prompt says the image landed.
     private func advanceRestore(_ id: String, in view: LocalProcessTerminalView) {
-        guard var restore = pendingRestores[id] else { return }
+        guard var restore = pendingRestores[id], !restore.typing else { return }
         if restore.index == 0, restore.pastedImageAt == nil {
             let screen = Self.visibleText(of: view)
             // A draft waits for an empty prompt; a message only for a prompt.
@@ -852,6 +854,17 @@ final class TerminalManager: NSObject, ObservableObject {
                 PasteMemory.shared.note(.text(text), pastedInto: view, tab: id)
                 Self.paste(text, into: view)
                 restore.index += 1
+
+            case .typed(let text):
+                restore.index += 1
+                restore.typing = true
+                pendingRestores[id] = restore
+                type(text, into: id) { [weak self] _ in
+                    guard let self, self.pendingRestores[id] != nil else { return }
+                    self.pendingRestores[id]?.typing = false
+                    if let view = self.terminals[id], !self.deadTabs.contains(id) { self.advanceRestore(id, in: view) }
+                }
+                return
 
             case .image(let file):
                 guard let since = restore.pastedImageAt else {
@@ -1092,12 +1105,64 @@ final class TerminalManager: NSObject, ObservableObject {
     @discardableResult
     func submit(_ text: String, to tabID: String) -> Bool {
         guard let view = terminals[tabID], !deadTabs.contains(tabID) else { return false }
-        Self.paste(text, into: view)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self, weak view] in
-            view?.send(txt: "\r")
-            self?.confirmSubmitted(tabID, attemptsLeft: 3)
+        let enter = { [weak self, weak view] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                view?.send(txt: "\r")
+                self?.confirmSubmitted(tabID, attemptsLeft: 3)
+            }
+        }
+        // A slash command goes in whole, as it always has: typed, it would
+        // open the command list, and Return would pick from that instead.
+        if text.hasPrefix("/") {
+            Self.paste(text, into: view)
+            enter()
+            return true
+        }
+        typingTabs.insert(tabID)
+        type(text, into: tabID) { [weak self] typed in
+            self?.typingTabs.remove(tabID)
+            if typed { enter() }
         }
         return true
+    }
+
+    /// Tabs a message is being typed into right now.
+    private var typingTabs: Set<String> = []
+
+    /// Types text into a session as a person would, so Claude Code takes it
+    /// as typed rather than as a paste — a paste reaches Claude marked as
+    /// something pasted in, not something you wrote.
+    ///
+    /// Two things give a paste away, and both are avoided: a line break
+    /// (Return would send; Shift-Return's ESC+CR is a new line), and a lot of
+    /// text arriving in one read, which Claude Code takes for a paste from a
+    /// terminal that does not mark them. So it goes in short bursts. A first
+    /// character that switches the prompt's mode (`!` for a shell command)
+    /// goes in as a paste of its own, so it stays a character.
+    private func type(_ text: String, into tabID: String, then done: @escaping (Bool) -> Void) {
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\t", with: "    ")
+        var chunks: [String] = []
+        var current = ""
+        var count = 0
+        for character in normalized {
+            if count >= 80 { chunks.append(current); current = ""; count = 0 }
+            current += character == "\n" ? "\u{1b}\r" : String(character)
+            count += 1
+        }
+        if !current.isEmpty { chunks.append(current) }
+
+        func send(_ index: Int) {
+            guard let view = terminals[tabID], !deadTabs.contains(tabID) else { return done(false) }
+            guard index < chunks.count else { return done(true) }
+            var chunk = chunks[index]
+            if index == 0, let lead = chunk.first, "!#?&".contains(lead) {
+                Self.paste(String(lead), into: view)
+                chunk.removeFirst()
+            }
+            if !chunk.isEmpty { view.send(txt: chunk) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { send(index + 1) }
+        }
+        send(0)
     }
 
     /// A message with images in it, sent the way the Mac's own ⌘V would put it
@@ -1115,7 +1180,7 @@ final class TerminalManager: NSObject, ObservableObject {
     }
 
     /// Whether a draft is still being put back, or a message still typed in.
-    func isRestoring(_ tabID: String) -> Bool { pendingRestores[tabID] != nil }
+    func isRestoring(_ tabID: String) -> Bool { pendingRestores[tabID] != nil || typingTabs.contains(tabID) }
 
     private func confirmSubmitted(_ tabID: String, attemptsLeft: Int) {
         guard attemptsLeft > 0 else { return }

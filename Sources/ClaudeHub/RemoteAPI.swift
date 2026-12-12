@@ -19,6 +19,10 @@ enum RemoteAPI {
                 : "ch_device=\(code); Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict"
             return response
         }
+        // Something a conversation opened, through a ticket the page asked for.
+        if request.method == "GET", request.path.hasPrefix("/v/") {
+            return OpenedFiles.serve(request.path) ?? .notFound
+        }
         let staticFiles: Set<String> = ["/", "/index.html", "/manifest.webmanifest", "/icon.png", "/sw.js"]
         if request.method == "GET", staticFiles.contains(request.path) {
             // Behind the bridge, nothing shows without the device's cookie.
@@ -57,6 +61,8 @@ enum RemoteAPI {
         case ("POST", "/api/new"): return newSession(models, request)
         case ("POST", "/api/start"): return start(models, request)
         case ("POST", "/api/restart"): return restart(models, request)
+        case ("POST", "/api/view"): return view(models, request)
+        case ("POST", "/api/snapshot"): return snapshot(models, request)
         case ("POST", "/api/account"): return switchAccount(models, request)
         case ("GET", "/api/push/key"): return .json(["key": RemotePush.shared.publicKey])
         case ("POST", "/api/push/subscribe"): return subscribe(request)
@@ -91,7 +97,7 @@ enum RemoteAPI {
                 // What this build of the server takes. The page is read from
                 // disk on every request, so a newer page can meet an app that
                 // has not been restarted yet, and it asks before it uses these.
-                "features": ["parts", "restart"]]
+                "features": ["parts", "restart", "paste", "view", "snapshot"]]
     }
 
     /// Every recent conversation in one list, open in a tab or not: what the
@@ -356,6 +362,10 @@ enum RemoteAPI {
             text = ""
             for part in parts {
                 if let piece = part["text"] as? String {
+                    // Typed, as it was: a paste is what the person pasted.
+                    text += piece
+                    if !piece.isEmpty { steps.append(.typed(typedText(piece))) }
+                } else if let piece = part["paste"] as? String {
                     text += piece
                     if !piece.isEmpty { steps.append(.paste(typedText(piece))) }
                 } else if let path = part["image"] as? String {
@@ -367,6 +377,7 @@ enum RemoteAPI {
             }
         }
         let hasImages = steps.contains { if case .image = $0 { return true } else { return false } }
+        let hasPastes = steps.contains { if case .paste = $0 { return true } else { return false } }
         guard hasImages || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return .error("Nothing to send.", status: 400)
         }
@@ -388,7 +399,9 @@ enum RemoteAPI {
         if manager.isRestoring(tab.id) {
             return .error("The session is still taking the last message in. Try again in a moment.", status: 409)
         }
-        let taken = hasImages ? manager.submit(steps, to: tab.id) : manager.submit(typedText(text), to: tab.id)
+        let taken = hasImages || hasPastes
+            ? manager.submit(steps, to: tab.id)
+            : manager.submit(typedText(text), to: tab.id)
         guard taken else {
             return .error("The session did not take it.", status: 409)
         }
@@ -513,6 +526,61 @@ enum RemoteAPI {
         // No window to start it from a phone.
         if !manager.isRunning(tab.id) { _ = manager.terminal(for: tab) }
         return .json(["ok": true, "tab": describe(tab)])
+    }
+
+    // MARK: - What a conversation opened on the Mac
+
+    /// A ticket for something this conversation opened: a file, or a page
+    /// with what is beside it. Only what the transcript says was opened.
+    private static func view(_ m: Models, _ request: HTTPRequest) -> HTTPResponse {
+        let body = request.json
+        guard let tab = tab(m, body["id"] as? String), let session = tab.sessionID,
+              let target = body["target"] as? String else {
+            return .error("This session is no longer open on the Mac.", status: 410)
+        }
+        guard OpenedFiles.wasOpened(target, session: session, transcript: m.remote.transcriptURL(for: session)) else {
+            return .error("That was not opened in this conversation.", status: 403)
+        }
+        let item = OpenedFiles.item(for: target)
+        switch item.kind {
+        case "image", "html", "pdf", "file":
+            let url = URL(fileURLWithPath: item.target)
+            return .json(["url": OpenedFiles.ticket(for: url, page: item.kind == "html"), "kind": item.kind])
+        case "missing":
+            return .error("It is no longer on the Mac.", status: 410)
+        default:
+            return .error("There is nothing to show for that here.", status: 400)
+        }
+    }
+
+    /// A picture of a local page this conversation opened — a dev server on
+    /// localhost — laid out at the width the phone asks for.
+    private static func snapshot(_ m: Models, _ request: HTTPRequest) -> HTTPResponse {
+        let body = request.json
+        guard let tab = tab(m, body["id"] as? String), let session = tab.sessionID,
+              let target = body["target"] as? String, let url = URL(string: target) else {
+            return .error("This session is no longer open on the Mac.", status: 410)
+        }
+        guard OpenedFiles.item(for: target).kind == "localhost",
+              OpenedFiles.wasOpened(target, session: session, transcript: m.remote.transcriptURL(for: session)) else {
+            return .error("That page was not opened in this conversation.", status: 403)
+        }
+        let width = CGFloat(min(max((body["width"] as? NSNumber)?.doubleValue ?? 390, 320), 1600))
+        var response = HTTPResponse.json([:])
+        response.later = { reply in
+            PageSnapshot.take(url, width: width) { png, problem in
+                guard let png else { return reply(.error(problem ?? "No picture.", status: 502)) }
+                let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+                    .appendingPathComponent("ClaudeHub/snapshots", isDirectory: true)
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let file = folder.appendingPathComponent("\(UUID().uuidString).png")
+                guard (try? png.write(to: file)) != nil else {
+                    return reply(.error("Could not keep the picture.", status: 500))
+                }
+                reply(.json(["url": OpenedFiles.ticket(for: file, page: false)]))
+            }
+        }
+        return response
     }
 
     private static func switchAccount(_ m: Models, _ request: HTTPRequest) -> HTTPResponse {

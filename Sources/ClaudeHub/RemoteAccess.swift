@@ -157,7 +157,10 @@ final class RemoteAccess: ObservableObject {
         problem = nil
         do {
             let server = try RemoteServer(port: port) { request, reply in
-                DispatchQueue.main.async { reply(RemoteAPI.respond(to: request, remote: self)) }
+                DispatchQueue.main.async {
+                    let response = RemoteAPI.respond(to: request, remote: self)
+                    if let later = response.later { later(reply) } else { reply(response) }
+                }
             }
             server.start { [weak self] state in
                 guard let self else { return }

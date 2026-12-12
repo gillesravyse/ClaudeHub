@@ -59,8 +59,9 @@ enum RemoteTranscript {
             body = body[body.index(after: first)...]
         }
         var entries: [[String: Any]] = []
+        let session = url.deletingPathExtension().lastPathComponent
         for line in body.split(separator: 0x0A) {
-            entries += parse(Data(line))
+            entries += parse(Data(line), session: session)
         }
         return Chunk(entries: entries, next: start + consumed, reset: reset)
     }
@@ -70,7 +71,9 @@ enum RemoteTranscript {
     private static let userMark = Data(#""type":"user""#.utf8)
     private static let assistantMark = Data(#""type":"assistant""#.utf8)
 
-    private static func parse(_ line: Data) -> [[String: Any]] {
+    /// `session` is given when the page is reading along: what the
+    /// conversation opens is then noted as something it may show.
+    private static func parse(_ line: Data, session: String? = nil) -> [[String: Any]] {
         // Most of a transcript is tool output and bookkeeping; looking for the
         // two kinds that matter is far cheaper than parsing every line.
         guard line.range(of: userMark) != nil || line.range(of: assistantMark) != nil else { return [] }
@@ -117,6 +120,15 @@ enum RemoteTranscript {
                     let name = block["name"] as? String ?? "Tool"
                     let input = block["input"] as? [String: Any] ?? [:]
                     add("tool", detail(of: name, input), ["tool": displayName(name)])
+                    // What it opened on the Mac, as something the phone can open too.
+                    if name == "Bash", let command = input["command"] as? String {
+                        let items = OpenedFiles.targets(in: command, cwd: object["cwd"] as? String)
+                            .map(OpenedFiles.item(for:))
+                        if !items.isEmpty {
+                            if let session { OpenedFiles.note(items, session: session) }
+                            add("opened", "", ["items": items.map(\.json)])
+                        }
+                    }
                 default:
                     break
                 }
@@ -143,6 +155,10 @@ enum RemoteTranscript {
         text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         if text.hasPrefix("[Request interrupted") { return ("note", "Interrupted") }
+        // A paste, as Claude Code hands it on: the text is what was pasted.
+        text = text.replacingOccurrences(of: #"\n*</?pasted_content[^>]*>\n?"#, with: "\n", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
         return ("user", text)
     }
 

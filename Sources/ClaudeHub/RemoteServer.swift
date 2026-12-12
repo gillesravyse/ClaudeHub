@@ -23,6 +23,9 @@ struct HTTPResponse {
     var contentType: String
     var body: Data
     var headers: [String: String] = [:]
+    /// Set for an answer that takes a while: called with the reply to send
+    /// once it is ready, instead of this response being sent.
+    var later: ((@escaping (HTTPResponse) -> Void) -> Void)?
 
     static func json(_ value: Any, status: Int = 200) -> HTTPResponse {
         let data = (try? JSONSerialization.data(withJSONObject: value)) ?? Data("{}".utf8)
