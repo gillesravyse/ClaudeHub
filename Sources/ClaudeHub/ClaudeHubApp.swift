@@ -20,6 +20,8 @@ extension Notification.Name {
     /// Return in a tab whose session has ended: start it again.
     static let restartTab = Notification.Name("ClaudeHub.restartTab")
     static let toggleSidebar = Notification.Name("ClaudeHub.toggleSidebar")
+    /// The weekly tidy's notification was clicked.
+    static let showWeeklyTidy = Notification.Name("ClaudeHub.showWeeklyTidy")
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
@@ -36,7 +38,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 didReceive response: UNNotificationResponse,
                                 withCompletionHandler completion: @escaping () -> Void) {
-        if let tab = response.notification.request.content.userInfo["tab"] as? String {
+        if response.notification.request.content.userInfo["weeklyTidy"] != nil {
+            NSApp.activate(ignoringOtherApps: true)
+            NotificationCenter.default.post(name: .showWeeklyTidy, object: nil)
+        } else if let tab = response.notification.request.content.userInfo["tab"] as? String {
             NSApp.activate(ignoringOtherApps: true)
             NotificationCenter.default.post(name: .focusTab, object: tab)
         }
@@ -167,6 +172,7 @@ struct ClaudeHubApp: App {
                 Divider()
 
                 RemoteAccessMenuItem()
+                WeeklyTidyMenuItem()
             }
             CommandMenu("Tabs") {
                 ForEach(1..<10, id: \.self) { number in
@@ -181,6 +187,10 @@ struct ClaudeHubApp: App {
             RemoteAccessView()
         }
         .windowResizability(.contentSize)
+
+        Window("Weekly Tidy", id: "weekly-tidy") {
+            WeeklyTidyView()
+        }
     }
 }
 
@@ -191,6 +201,15 @@ private struct RemoteAccessMenuItem: View {
 
     var body: some View {
         Button("Remote Access…") { openWindow(id: "remote-access") }
+    }
+}
+
+/// Claude → Weekly Tidy…
+private struct WeeklyTidyMenuItem: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button("Weekly Tidy…") { openWindow(id: "weekly-tidy") }
     }
 }
 

@@ -23,7 +23,7 @@ enum RemoteTranscript {
 
     /// Everything after byte `requested`, or the tail when `requested` is
     /// negative (a first look) or past the end (the file was replaced).
-    static func read(_ url: URL, from requested: Int) -> Chunk {
+    static func read(_ url: URL, from requested: Int, tail: Int = tailBytes) -> Chunk {
         guard let handle = try? FileHandle(forReadingFrom: url) else {
             return Chunk(entries: [], next: requested, reset: false)
         }
@@ -35,7 +35,7 @@ enum RemoteTranscript {
         var dropFirstLine = false
         if requested < 0 || requested > size {
             reset = requested > size
-            start = max(0, size - tailBytes)
+            start = max(0, size - tail)
             dropFirstLine = start > 0
         }
         let end = min(size, start + maxChunk)
@@ -64,6 +64,20 @@ enum RemoteTranscript {
             entries += parse(Data(line), session: session)
         }
         return Chunk(entries: entries, next: start + consumed, reset: reset)
+    }
+
+    /// The first thing you asked in a session: what it was for, which the
+    /// last messages alone do not always say.
+    static func firstUserText(_ url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let head = try? handle.read(upToCount: 256 * 1024) else { return nil }
+        for line in head.split(separator: 0x0A) {
+            for entry in parse(Data(line)) where entry["role"] as? String == "user" {
+                if let text = entry["text"] as? String, text != "[image]" { return text }
+            }
+        }
+        return nil
     }
 
     // MARK: - One line

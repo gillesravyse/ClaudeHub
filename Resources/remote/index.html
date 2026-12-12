@@ -17,15 +17,27 @@
   --bg: #ffffff; --fg: #1d1d1f; --muted: #6e6e73; --line: #e3e3e8; --card: #f4f4f6; --raised: #ffffff;
   --accent: #d9592a; --green: #28a745; --orange: #f08c00; --blue: #0a84ff; --grey: #aeaeb2; --red: #e5484d;
   --code-bg: #f2f2f4; --bubble: #ececf0;
+  /* Reading text a shade softer than bold, so a bold lead-in stands out. */
+  --text: #2a2a2d; --strong: #000000;
+  /* The list column is a second neutral layer; hover and selection are tints. */
+  --side: #f6f6f8; --hover: rgba(0,0,0,.045); --selected: rgba(0,0,0,.075);
+  color-scheme: light dark;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #1e1e1e; --fg: #ececec; --muted: #9a9aa0; --line: #343437; --card: #262628; --raised: #2c2c2e;
     --code-bg: #141414; --bubble: #333336; --grey: #6c6c70;
+    --text: #d2d2d6; --strong: #ffffff;
+    --side: #232325; --hover: rgba(255,255,255,.05); --selected: rgba(255,255,255,.085);
   }
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+* { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--fg) 20%, transparent) transparent; }
+::selection { background: color-mix(in srgb, var(--accent) 32%, transparent); }
+textarea, input { caret-color: var(--accent); }
+:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent); outline-offset: 2px; }
+.i { width: 20px; height: 20px; flex: none; display: block; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); }
 body {
   font: 16px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
@@ -44,17 +56,18 @@ header {
 #home .titles { min-width: 96px; }
 h1 { font-size: 17px; font-weight: 600; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sub { font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.back { font-size: 30px; line-height: 1; padding: 0 8px 4px 0; color: var(--accent); }
-.icon { width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center; color: var(--muted); font-size: 22px; flex: none; }
-.icon.on { background: var(--card); color: var(--fg); }
-.icon.bell.on { background: none; color: var(--accent); }
-.icon.bell.on svg { fill: currentColor; }
+.back { margin-left: -8px; color: var(--accent); }
+.back .i { width: 24px; height: 24px; }
+.icon {
+  width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; color: var(--muted); flex: none;
+  transition: background-color .15s, color .15s;
+}
+@media (hover: hover) { .icon:hover { background: var(--hover); color: var(--fg); } }
+.icon:active, .icon.on { background: var(--selected); color: var(--fg); }
 .chip {
   font-size: 13px; padding: 6px 10px; border-radius: 999px; background: var(--card); color: var(--fg);
   max-width: 38vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-/* Next to the list the chip takes what the title leaves it. */
-body.wide #home .chip { max-width: none; min-width: 0; flex: 0 1 auto; }
 .scroll { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
 
 #offline {
@@ -68,42 +81,58 @@ body.wide #home .chip { max-width: none; min-width: 0; flex: 0 1 auto; }
 }
 
 /* Lists */
-.group { padding: 16px 14px 4px; font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+/* Rows sit inset in the column, as in the sidebar on the Mac: no rules
+   between them, a tint for hover and for the one that is open. */
+.group { padding: 16px 18px 5px; font-size: 12.5px; font-weight: 600; color: var(--muted); }
 .row {
-  display: flex; align-items: center; gap: 12px; width: 100%; text-align: left;
-  padding: 12px 14px; border-bottom: 1px solid var(--line); min-height: 58px;
+  display: flex; align-items: center; gap: 11px; width: calc(100% - 16px); margin: 0 8px; text-align: left;
+  padding: 8px 10px; border-radius: 9px; min-height: 52px; transition: background-color .12s;
 }
-.row:active { background: var(--card); }
+@media (hover: hover) { .row:hover { background: var(--hover); } }
+.row:active, .row.selected { background: var(--selected); }
 .grow { flex: 1; min-width: 0; }
-.row .title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.meta { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .title { font-size: 15px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.meta { font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .meta .warn { color: var(--red); }
-.chev { color: var(--grey); font-size: 18px; transition: transform .15s; }
+.chev { color: var(--grey); display: grid; transition: transform .15s; }
+.chev .i { width: 16px; height: 16px; }
 .open > .chev { transform: rotate(90deg); }
-.sessions { background: var(--card); }
-.sessions .row { padding-left: 30px; min-height: 50px; }
+.sessions .row { padding-left: 28px; min-height: 44px; }
 .sessions .row.new { color: var(--accent); font-weight: 500; }
-.badge { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: var(--raised); color: var(--muted); border: 1px solid var(--line); }
 .empty { padding: 26px 20px; color: var(--muted); text-align: center; font-size: 15px; }
 
-.dot { width: 10px; height: 10px; border-radius: 50%; background: var(--c); flex: none; position: relative; }
-.dot.ring { box-shadow: 0 0 0 4px color-mix(in srgb, var(--c) 28%, transparent); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--c); flex: none; position: relative; }
+.dot.ring { box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 30%, transparent); }
 .dot.pulse { animation: pulse 1.4s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .25; } }
 
-/* Conversation */
-#messages { padding: 12px 14px 18px; }
-.msg { margin: 10px 0; }
-.msg.user { display: flex; justify-content: flex-end; }
+/* Conversation, read the way the terminal reads: one column with a gutter
+   (● where Claude starts, › for you), a blank line between paragraphs, and
+   reading text a shade softer than bold. */
+#messages { padding: 12px 14px 18px; font-size: 17px; line-height: 1.6; color: var(--text); }
+.msg { margin: 0 0 1.1em; }
+.msg.user { margin: 1.8em -10px .25em; }
 .bubble {
-  background: var(--bubble); padding: 9px 13px; border-radius: 18px 18px 4px 18px; max-width: 86%;
-  white-space: pre-wrap; overflow-wrap: anywhere;
+  background: var(--bubble); padding: 9px 12px 9px 30px; border-radius: 10px; position: relative;
+  color: var(--strong); white-space: pre-wrap; overflow-wrap: anywhere;
 }
-.msg.assistant { overflow-wrap: anywhere; }
-.msg.assistant p { margin: 0 0 .6em; }
-.msg.assistant h4 { margin: .8em 0 .3em; font-size: 16px; }
-.msg.assistant ul, .msg.assistant ol { margin: 0 0 .6em; padding-left: 1.3em; }
-.msg.assistant li { margin: .15em 0; }
+.bubble::before { content: "›"; position: absolute; left: 12px; top: 9px; color: var(--muted); font-weight: 600; }
+.msg.assistant { overflow-wrap: anywhere; position: relative; padding-left: 20px; }
+.msg.assistant::before {
+  content: ""; position: absolute; left: 4px; top: calc(.8em - 3px);
+  width: 6px; height: 6px; border-radius: 50%; background: color-mix(in srgb, var(--fg) 55%, transparent);
+}
+.sent-image { display: flex; align-items: center; gap: 6px; margin: -.6em 0 1.1em; padding-left: 20px; font-size: 13px; color: var(--muted); }
+.sent-image .i { width: 15px; height: 15px; }
+.msg.assistant p, .msg.assistant ul, .msg.assistant ol, .msg.assistant pre { margin: 0 0 1em; }
+.msg.assistant > :last-child { margin-bottom: 0; }
+.msg.assistant strong { color: var(--strong); font-weight: 650; }
+.msg.assistant h4 { font-size: 1em; color: var(--strong); margin: 1.3em 0 .35em; }
+.msg.assistant ul { list-style: none; padding-left: 1.1em; }
+.msg.assistant ol { padding-left: 1.3em; }
+.msg.assistant ul > li { position: relative; }
+.msg.assistant ul > li::before { content: "–"; position: absolute; left: -1.1em; color: var(--muted); }
+.msg.assistant li { margin: .35em 0; }
 .msg.assistant a { color: var(--blue); }
 code { font-family: var(--mono); font-size: .88em; background: var(--code-bg); padding: .1em .35em; border-radius: 5px; }
 pre {
@@ -111,11 +140,10 @@ pre {
   padding: 10px 12px; border-radius: 10px; overflow-x: auto; margin: 0 0 .7em;
 }
 pre code { background: none; padding: 0; font-size: inherit; }
-.tools { margin: 8px 0; border-left: 2px solid var(--line); padding-left: 10px; }
-.tool { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.6; }
+.tool { font-family: var(--mono); font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.6; }
 .tool b { color: var(--fg); font-weight: 500; }
 .tool.error, .tool.error b { color: var(--red); }
-.note { text-align: center; font-size: 12.5px; color: var(--muted); margin: 12px 0; }
+.note { font-size: 12.5px; color: var(--muted); margin: 0 0 1.1em; padding-left: 20px; }
 .screen-inline { font-size: 11px; white-space: pre; }
 
 .question {
@@ -132,7 +160,7 @@ pre code { background: none; padding: 0; font-size: inherit; }
 .option b { color: var(--muted); margin-right: 6px; }
 .option.cancel { color: var(--muted); }
 
-.status { display: flex; align-items: center; gap: 8px; padding: 6px 16px; font-size: 13px; color: var(--muted); flex: none; min-height: 30px; }
+.status { display: flex; align-items: center; gap: 8px; padding: 4px 24px 6px; font-size: 13px; color: var(--muted); flex: none; min-height: 30px; }
 .status .grow { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .status .warn { color: var(--red); }
 .status button.start { color: var(--accent); font-weight: 600; }
@@ -140,21 +168,30 @@ pre code { background: none; padding: 0; font-size: inherit; }
 .keys { display: flex; gap: 6px; padding: 4px 10px 6px; overflow-x: auto; flex: none; scrollbar-width: none; }
 .keys::-webkit-scrollbar { display: none; }
 .keys button {
-  flex: none; min-width: 46px; height: 38px; padding: 0 10px; border-radius: 9px; background: var(--card);
-  border: 1px solid var(--line); font-size: 14px;
+  flex: none; min-width: 44px; height: 34px; padding: 0 10px; border-radius: 8px; background: var(--card);
+  border: 1px solid var(--line); font-size: 13.5px;
 }
-.composer {
-  display: flex; align-items: flex-end; gap: 8px; padding: 8px 10px calc(env(safe-area-inset-bottom) + 8px);
-  border-top: 1px solid var(--line); flex: none; background: var(--bg);
+/* The composer is one box: what is held, the text, and a row of tools. */
+.composer { padding: 0 10px calc(env(safe-area-inset-bottom) + 10px); flex: none; background: var(--bg); }
+.box {
+  background: var(--card); border: 1px solid var(--line); border-radius: 16px;
+  transition: border-color .15s;
 }
+.box:focus-within { border-color: color-mix(in srgb, var(--fg) 26%, var(--line)); }
 textarea {
-  flex: 1; resize: none; font: inherit; font-size: 16px; color: var(--fg); background: var(--card);
-  border: 1px solid var(--line); border-radius: 20px; padding: 8px 14px; max-height: 40vh; min-height: 38px; outline: none;
+  display: block; width: 100%; resize: none; font: inherit; font-size: 16px; line-height: 1.45; color: var(--fg);
+  background: none; border: 0; padding: 12px 14px 2px; max-height: 40vh; min-height: 44px; outline: none;
 }
-textarea:focus { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
+textarea::placeholder { color: var(--muted); }
+.box-tools { display: flex; align-items: center; gap: 2px; padding: 4px 6px 6px; }
+.box-tools .icon { width: 32px; height: 32px; }
+.box-tools .i { width: 19px; height: 19px; }
 .send {
-  width: 38px; height: 38px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 20px; font-weight: 700; flex: none;
+  width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; flex: none; margin-left: auto;
+  background: color-mix(in srgb, var(--fg) 13%, transparent); color: var(--muted); transition: background-color .15s, color .15s;
 }
+.send.ready { background: var(--accent); color: #fff; }
+.send .i { width: 17px; height: 17px; }
 .send:disabled { opacity: .4; }
 
 .overlay { position: fixed; inset: 0; background: var(--bg); z-index: 10; display: flex; flex-direction: column;
@@ -166,29 +203,42 @@ textarea:focus { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)
   width: 100%; max-width: 560px; max-height: 85vh; overflow-y: auto; background: var(--bg); border-radius: 16px 16px 0 0;
   padding: 16px 16px calc(env(safe-area-inset-bottom) + 16px);
 }
-.sheet-card h2 { margin: 0 0 4px; font-size: 18px; }
-/* One account: the name, then both limits on a single line. */
-.account { display: block; width: 100%; text-align: left; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); margin-top: 6px; }
-.account.active { border-color: var(--accent); }
-.account.refused { opacity: .6; }
-.account .name { font-size: 15px; font-weight: 500; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.account .name > span:first-child { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.account .tags { display: flex; gap: 5px; flex: none; }
-.badge.best { color: var(--green); border-color: color-mix(in srgb, var(--green) 55%, var(--line)); background: color-mix(in srgb, var(--green) 12%, transparent); }
-.account .problem { font-size: 12px; color: var(--red); margin-top: 4px; }
-@media (hover: hover) { .account:not(.active):hover { background: var(--card); } }
-.bars {
-  display: grid; grid-template-columns: auto 1fr 30px auto 1fr 30px; gap: 0 6px; align-items: center;
-  margin-top: 5px; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums;
+.sheet-card h2 { margin: 0; font-size: 17px; }
+.lede { font-size: 13px; color: var(--muted); margin: 3px 0 10px; }
+
+/* Limits, drawn the way the Mac's sidebar draws them: label, bar, share used,
+   and when the window resets. One grid, so every account lines up. */
+.meter {
+  display: grid; grid-template-columns: 36px minmax(48px, 1fr) 34px 10.5em; gap: 5px 10px;
+  align-items: center; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums;
 }
-.bars .n { text-align: right; }
-.bars .wk { margin-left: 8px; }
-.bars .reset { grid-column: span 2; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.link { display: block; margin-top: 12px; font-size: 13px; color: var(--muted); text-decoration: underline; }
-.bar { height: 4px; border-radius: 2px; background: var(--card); overflow: hidden; }
-.bar i { display: block; height: 100%; background: var(--green); }
-.bar i.l1 { background: var(--orange); } .bar i.l2 { background: var(--red); }
+.meter .pct { font-weight: 600; text-align: right; color: var(--c); }
+.meter .reset { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bar { display: block; height: 5px; border-radius: 3px; background: color-mix(in srgb, var(--fg) 11%, transparent); overflow: hidden; }
+.bar i { display: block; height: 100%; border-radius: inherit; background: var(--c); }
+
+.account { display: block; width: 100%; text-align: left; padding: 10px 10px 11px; border-radius: 10px; transition: background-color .12s; }
+.account + .account { margin-top: 2px; }
+@media (hover: hover) { .account:not(.active):hover { background: var(--hover); } }
+.account.active { background: var(--selected); cursor: default; }
+.account .name { display: flex; align-items: center; gap: 8px; font-size: 14.5px; font-weight: 500; margin-bottom: 7px; }
+.account .label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.account .check { color: var(--accent); width: 17px; height: 17px; }
+.most { display: inline-flex; align-items: center; gap: 5px; color: var(--green); font-size: 12px; font-weight: 500; white-space: nowrap; }
+.most::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.account.refused .name { color: var(--muted); margin-bottom: 1px; }
+.account .problem { display: block; font-size: 12.5px; color: var(--red); }
+.link { display: block; margin: 10px 10px 0; font-size: 12.5px; color: var(--muted); }
+.link u { text-underline-offset: 2px; }
 .plain { display: block; width: 100%; margin-top: 14px; padding: 12px; border-radius: 12px; background: var(--card); font-weight: 500; }
+
+/* Under the list: the limits of the account in use, as on the Mac. */
+.usage { display: block; width: 100%; text-align: left; flex: none; padding: 12px 18px calc(env(safe-area-inset-bottom) + 12px); border-top: 1px solid var(--line); transition: background-color .12s; }
+@media (hover: hover) { .usage:hover { background: var(--hover); } }
+.usage .who { display: flex; align-items: center; gap: 7px; margin-top: 10px; font-size: 13px; color: var(--muted); min-width: 0; }
+.usage .who .i { width: 16px; height: 16px; }
+.usage .who b { font-weight: 500; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.usage .most { margin-left: auto; }
 
 .pair { margin: auto; padding: 30px; text-align: center; max-width: 420px; }
 .login-code {
@@ -198,51 +248,62 @@ textarea:focus { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)
 }
 .login-code:focus { border-color: var(--accent); }
 .primary { padding: 12px 22px; border-radius: 12px; background: var(--accent); color: #fff; font-weight: 600; }
-.pair .logo { font-size: 44px; color: var(--accent); }
+.pair .logo { width: 64px; height: 64px; border-radius: 15px; }
 .pair p { color: var(--muted); }
 
 /* Home: search, view switch, rows */
-.toolbar { display: flex; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); flex: none; }
+.toolbar { display: flex; gap: 8px; padding: 2px 12px 10px; flex: none; }
+.find { position: relative; flex: 1; min-width: 0; display: flex; }
+.find .i { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); width: 16px; height: 16px; color: var(--muted); pointer-events: none; }
 .search {
   flex: 1; min-width: 0; font: inherit; font-size: 15px; color: var(--fg); background: var(--card);
-  border: 1px solid var(--line); border-radius: 10px; padding: 7px 11px; outline: none;
+  border: 1px solid transparent; border-radius: 9px; padding: 6px 10px; outline: none; transition: border-color .15s;
 }
-.search:focus { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
-.segmented { display: flex; background: var(--card); border-radius: 10px; padding: 2px; flex: none; }
-.segmented button { font-size: 13px; padding: 5px 10px; border-radius: 8px; color: var(--muted); }
+.find .search { padding-left: 31px; }
+.search::placeholder { color: var(--muted); }
+.search:focus { border-color: color-mix(in srgb, var(--fg) 26%, var(--line)); }
+.segmented { display: flex; background: var(--card); border-radius: 9px; padding: 2px; flex: none; }
+.segmented button { font-size: 13px; padding: 4px 10px; border-radius: 7px; color: var(--muted); }
 .segmented button.on { background: var(--raised); color: var(--fg); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
-.row.selected { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .dot.closed { background: transparent; box-shadow: inset 0 0 0 1.5px var(--grey); }
 .meta .time { font-variant-numeric: tabular-nums; }
-.add { font-size: 26px; font-weight: 300; color: var(--accent); }
-.count { font-weight: 500; color: var(--muted); margin-left: 4px; }
+.count { font-weight: 500; color: color-mix(in srgb, var(--muted) 75%, transparent); margin-left: 6px; font-variant-numeric: tabular-nums; }
 
 /* Conversation extras */
-details.tools { margin: 8px 0; border-left: 2px solid var(--line); padding-left: 10px; }
+/* A run of tools: one quiet line, its arrow in the gutter. */
+details.tools { margin: .2em 0 1.1em; padding-left: 20px; position: relative; }
 details.tools > summary {
-  list-style: none; cursor: pointer; font-size: 13px; color: var(--muted); padding: 2px 0; user-select: none;
+  list-style: none; cursor: pointer; font-size: 14px; color: var(--muted); padding: 2px 0; user-select: none;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 details.tools > summary::-webkit-details-marker { display: none; }
-details.tools > summary::before { content: "▸ "; }
-details.tools[open] > summary::before { content: "▾ "; }
+details.tools > summary::before {
+  content: ""; position: absolute; left: 3px; top: 9px; width: 0; height: 0;
+  border-left: 5px solid currentColor; border-top: 4px solid transparent; border-bottom: 4px solid transparent;
+  transition: transform .15s;
+}
+details.tools[open] > summary::before { transform: rotate(90deg); }
 details.tools > summary.error { color: var(--red); }
-.when { font-size: 11.5px; color: var(--muted); text-align: right; margin: 2px 4px 0 0; }
+.when { font-size: 11.5px; color: var(--muted); padding-left: 20px; margin: 0 0 1.2em; }
 #chat { position: relative; }
 .jump {
-  position: absolute; right: 16px; bottom: 140px; width: 38px; height: 38px; border-radius: 50%;
-  background: var(--raised); border: 1px solid var(--line); box-shadow: 0 4px 14px rgba(0,0,0,.18);
-  font-size: 18px; z-index: 5;
+  position: absolute; right: 16px; bottom: 150px; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--raised); border: 1px solid var(--line); box-shadow: 0 4px 14px rgba(0,0,0,.2); color: var(--fg); z-index: 5;
 }
+.jump .i { width: 18px; height: 18px; }
 .status button.stop { color: var(--red); font-weight: 600; }
-.attachments { display: flex; gap: 8px; padding: 6px 10px 0; overflow-x: auto; flex: none; }
+.attachments { display: flex; gap: 6px; padding: 10px 10px 0; overflow-x: auto; }
 .attachment {
-  display: flex; align-items: center; gap: 6px; padding: 4px 6px 4px 4px; border-radius: 10px;
-  background: var(--card); border: 1px solid var(--line); font-size: 13px; flex: none; max-width: 220px;
+  display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 4px; border-radius: 10px; height: 42px;
+  background: var(--raised); border: 1px solid var(--line); font-size: 13px; flex: none; max-width: 220px;
 }
-.attachment img { width: 34px; height: 34px; object-fit: cover; border-radius: 7px; }
+.attachment img { width: 32px; height: 32px; object-fit: cover; border-radius: 6px; }
 .attachment span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.attachment button { color: var(--muted); font-size: 16px; padding: 0 4px; }
-.attachment .kind { width: 34px; height: 34px; border-radius: 7px; display: grid; place-items: center; background: var(--raised); font-size: 15px; flex: none; }
+.attachment button { color: var(--muted); width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; flex: none; }
+@media (hover: hover) { .attachment button:hover { background: var(--hover); color: var(--fg); } }
+.attachment button .i { width: 14px; height: 14px; }
+.attachment .kind { width: 32px; height: 32px; border-radius: 6px; display: grid; place-items: center; background: var(--card); color: var(--muted); flex: none; }
+.attachment .kind .i { width: 17px; height: 17px; }
 .attachment.uploading { opacity: .55; }
 .attachment.text { cursor: pointer; }
 #chat.dropping::after {
@@ -259,7 +320,8 @@ details.tools > summary.error { color: var(--red); }
 #placeholder { align-items: center; justify-content: center; color: var(--muted); }
 
 @media (min-width: 760px) {
-  #messages, .question, .status, .keys, .composer, .attachments { padding-left: max(14px, calc((100% - 760px) / 2)); padding-right: max(14px, calc((100% - 760px) / 2)); }
+  #messages, .question, .keys, .composer { padding-left: max(14px, calc((100% - 760px) / 2)); padding-right: max(14px, calc((100% - 760px) / 2)); }
+  .status { padding-left: calc(max(14px, (100% - 760px) / 2) + 14px); padding-right: max(14px, calc((100% - 760px) / 2)); }
   .question, .slash { margin-left: max(10px, calc((100% - 760px) / 2)); margin-right: max(10px, calc((100% - 760px) / 2)); padding: 12px; }
   .slash { padding: 0; }
 }
@@ -270,7 +332,7 @@ details.tools > summary.error { color: var(--red); }
 body.wide { display: grid; grid-template-columns: minmax(300px, 380px) 1fr; grid-template-rows: minmax(0, 1fr); }
 body.wide section { min-height: 0; }
 body.wide #pair, body.wide #login { grid-column: 1 / -1; }
-body.wide #home { border-right: 1px solid var(--line); grid-column: 1; grid-row: 1; }
+body.wide #home { border-right: 1px solid var(--line); grid-column: 1; grid-row: 1; background: var(--side); }
 body.wide #chat, body.wide #placeholder { grid-column: 2; grid-row: 1; min-width: 0; }
 body.wide .back { display: none; }
 /* On a laptop the sheets drop down under the header of the list, the size
@@ -280,6 +342,10 @@ body.wide .sheet-card {
   width: 360px; max-height: calc(100dvh - 72px); margin: 58px 0 0 10px; padding: 14px;
   border-radius: 14px; border: 1px solid var(--line); box-shadow: 0 12px 40px rgba(0,0,0,.3);
 }
+/* The accounts open from the footer, so they rise above it. */
+body.wide #sheet { align-items: flex-end; }
+body.wide #sheet .sheet-card { width: 420px; margin: 0 0 var(--above, 120px) 10px; padding: 14px 8px 10px; }
+body.wide #sheet h2, body.wide #sheet .lede { padding: 0 10px; }
 body.wide .sheet-card h2 { font-size: 16px; }
 body.wide .sheet .plain { display: none; }
 </style>
@@ -290,7 +356,7 @@ body.wide .sheet .plain { display: none; }
 
 <section id="pair" hidden>
   <div class="pair">
-    <div class="logo">&#9680;</div>
+    <img class="logo" src="/icon.png" alt="">
     <h1>Pair with ClaudeHub</h1>
     <p>On your Mac, open ClaudeHub, choose Claude &rarr; Remote Access&hellip;, turn it on, and scan the code with this phone's camera.</p>
   </div>
@@ -298,7 +364,7 @@ body.wide .sheet .plain { display: none; }
 
 <section id="login" hidden>
   <form class="pair" id="loginForm">
-    <div class="logo">&#9680;</div>
+    <img class="logo" src="/icon.png" alt="">
     <h1>Enter your code</h1>
     <p>The six digits your authenticator shows for ClaudeHub. This device then stays signed in for 30 days.</p>
     <input class="login-code" id="loginCode" inputmode="numeric" autocomplete="one-time-code"
@@ -310,37 +376,33 @@ body.wide .sheet .plain { display: none; }
 <section id="home" hidden>
   <header>
     <div class="titles"><h1>ClaudeHub</h1><div class="sub" id="mac"></div></div>
-    <button class="icon bell" id="bellBtn" aria-label="Turn on notifications" title="Turn on notifications" hidden>
-      <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-           stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/>
-        <path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-    </button>
-    <button class="icon add" id="newBtn" aria-label="New session" title="New session">+</button>
-    <button class="chip" id="accountChip">Account</button>
+    <button class="icon" id="bellBtn" aria-label="Turn on notifications" title="Turn on notifications" hidden><i data-icon="bell"></i></button>
+    <button class="icon" id="newBtn" aria-label="New session" title="New session"><i data-icon="compose"></i></button>
   </header>
   <div class="toolbar">
-    <input class="search" id="search" type="search" placeholder="Search sessions" autocomplete="off">
+    <div class="find"><i data-icon="search"></i><input class="search" id="search" type="search" placeholder="Search sessions" autocomplete="off"></div>
     <div class="segmented" id="mode">
       <button data-mode="sessions" class="on">Sessions</button>
       <button data-mode="projects">Projects</button>
     </div>
   </div>
   <main class="scroll" id="homeList"></main>
+  <button class="usage" id="accountChip" aria-label="Accounts and limits" hidden></button>
 </section>
 
 <section id="placeholder" hidden>
-  <div>Pick a session, or start a new one with +.</div>
+  <div>Pick a session, or start a new one.</div>
 </section>
 
 <section id="chat" hidden>
   <header>
-    <button class="back" id="back" aria-label="Back">&lsaquo;</button>
+    <button class="icon back" id="back" aria-label="Back"><i data-icon="back"></i></button>
     <div class="titles"><h1 id="chatTitle"></h1><div class="sub" id="chatSub"></div></div>
-    <button class="icon" id="restartBtn" aria-label="Restart this session" title="Restart this session (⌃C and ↻ on the Mac)">&#8635;</button>
-    <button class="icon" id="screenBtn" aria-label="Show the terminal" title="Terminal">&#9636;</button>
+    <button class="icon" id="restartBtn" aria-label="Restart this session" title="Restart this session (⌃C and ↻ on the Mac)"><i data-icon="restart"></i></button>
+    <button class="icon" id="screenBtn" aria-label="Show the terminal" title="Terminal"><i data-icon="terminal"></i></button>
   </header>
   <main class="scroll" id="messages"></main>
-  <button class="jump" id="jump" hidden aria-label="Jump to the latest">&darr;</button>
+  <button class="jump" id="jump" hidden aria-label="Jump to the latest"><i data-icon="down"></i></button>
   <div class="question" id="question" hidden></div>
   <div class="status" id="status"></div>
   <div class="keys" id="keys" hidden>
@@ -354,16 +416,17 @@ body.wide .sheet .plain { display: none; }
     <button data-key="shift-tab">&#8679;Tab</button>
   </div>
   <div class="slash" id="slash" hidden></div>
-  <div class="attachments" id="attachments" hidden></div>
   <form class="composer" id="composer">
-    <button type="button" class="icon" id="keysBtn" aria-label="Keys" title="Keys">&#9000;</button>
-    <button type="button" class="icon" id="attachBtn" aria-label="Add a photo or file" title="Add a photo or file (or paste, or drop it here)">
-      <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-           stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
-    </button>
+    <div class="box">
+      <div class="attachments" id="attachments" hidden></div>
+      <textarea id="input" rows="1" placeholder="Message Claude" autocomplete="off" autocapitalize="sentences"></textarea>
+      <div class="box-tools">
+        <button type="button" class="icon" id="attachBtn" aria-label="Add a photo or file" title="Add a photo or file (or paste, or drop it here)"><i data-icon="clip"></i></button>
+        <button type="button" class="icon" id="keysBtn" aria-label="Keys" title="Esc, arrows, Tab"><i data-icon="keyboard"></i></button>
+        <button class="send" id="sendBtn" aria-label="Send"><i data-icon="up"></i></button>
+      </div>
+    </div>
     <input type="file" id="fileInput" multiple hidden>
-    <textarea id="input" rows="1" placeholder="Message Claude" autocomplete="off" autocapitalize="sentences"></textarea>
-    <button class="send" id="sendBtn" aria-label="Send">&uarr;</button>
   </form>
 </section>
 
@@ -378,7 +441,7 @@ body.wide .sheet .plain { display: none; }
 <div class="sheet" id="newSheet" hidden>
   <div class="sheet-card">
     <h2>New session</h2>
-    <div class="meta" style="white-space: normal">In which project? It opens on the Mac, on the account in use.</div>
+    <div class="lede">In which project? It opens on the Mac, on the account in use.</div>
     <input class="search" id="newSearch" type="search" placeholder="Search projects" autocomplete="off" style="width:100%;margin-top:10px">
     <div id="newList"></div>
     <button class="plain" id="newClose">Cancel</button>
@@ -387,10 +450,10 @@ body.wide .sheet .plain { display: none; }
 
 <div class="sheet" id="sheet" hidden>
   <div class="sheet-card">
-    <h2>Account</h2>
-    <div class="meta" style="white-space: normal">New sessions, and the ones you restart, run as the account you pick. Open sessions stay on theirs until you move them.</div>
+    <h2>Accounts</h2>
+    <div class="lede">New and restarted sessions use the account you pick. Open ones stay on theirs until you move them.</div>
     <div id="accountList"></div>
-    <button class="link" id="pushOff" hidden>Notifications are on for this device. Turn them off</button>
+    <button class="link" id="pushOff" hidden>Notifications are on for this device. <u>Turn off</u></button>
     <button class="plain" id="sheetClose">Close</button>
   </div>
 </div>
@@ -398,6 +461,31 @@ body.wide .sheet .plain { display: none; }
 <script>
 'use strict';
 const $ = (selector, root = document) => root.querySelector(selector);
+
+// One family of line icons, one stroke weight.
+const ICONS = {
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+  compose: '<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.4 2.6a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4Z"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  back: '<path d="m15 18-6-6 6-6"/>',
+  chevron: '<path d="m9 18 6-6-6-6"/>',
+  restart: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
+  terminal: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 10 2 2-2 2"/><path d="M12 14h4"/>',
+  clip: '<path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/>',
+  keyboard: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M10 13h4M8 16h8"/>',
+  up: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+  down: '<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  plus: '<path d="M12 5v14"/><path d="M5 12h14"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/>',
+  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
+  text: '<path d="M4 6h16M4 12h16M4 18h10"/>',
+};
+const icon = (name, cls = 'i') => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"`
+  + ` stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+for (const el of document.querySelectorAll('i[data-icon]')) el.outerHTML = icon(el.dataset.icon);
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g,
   (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -577,13 +665,16 @@ function sessionRow(item) {
   else if (bucket(item) === 'working' && item.workingSince) status = esc(workingFor(item.workingSince));
   else status = `<span class="time">${esc(ago(item.last))}</span>`;
   const parts = [esc(item.project), status];
-  if (open && item.account) parts.push(esc(item.account));
+  // The account only when it says something: not the one everything runs on.
+  const inUse = (state.accounts || []).find((a) => a.active);
+  const inUseShort = inUse && (inUse.name == null ? 'signed-in account' : accountShort(inUse));
+  if (open && item.account && item.account !== inUseShort) parts.push(esc(item.account));
   if (item.cursor) parts.push('Cursor');
   const selected = chat && item.tab && chat.id === item.tab ? ' selected' : '';
   const target = item.tab ? `data-tab="${esc(item.tab)}"` : `data-session="${esc(item.session)}"`;
   return `<button class="row${selected}" ${target}>${open ? dot(item.activity) : '<span class="dot closed"></span>'}
     <div class="grow"><div class="title">${esc(item.title || 'New session')}</div>
-    <div class="meta">${parts.join(' · ')}</div></div><span class="chev">&rsaquo;</span></button>`;
+    <div class="meta">${parts.join(' · ')}</div></div></button>`;
 }
 
 function renderSessions() {
@@ -610,7 +701,7 @@ function renderProjects() {
     const unfold = expanded.has(project.path) || (query && sessions.length);
     html += `<button class="row${unfold ? ' open' : ''}" data-project="${esc(project.path)}">
       <div class="grow"><div class="title">${esc(project.name)}</div>
-      <div class="meta"><span class="time">${esc(ago(project.last))}</span></div></div><span class="chev">&rsaquo;</span></button>`;
+      <div class="meta"><span class="time">${esc(ago(project.last))}</span></div></div><span class="chev">${icon('chevron')}</span></button>`;
     if (!unfold) continue;
     html += `<div class="sessions"><button class="row new" data-new="${esc(project.path)}">+ New session</button>`;
     for (const session of sessions) {
@@ -628,9 +719,7 @@ function renderProjects() {
 function renderHome() {
   if (!state) return;
   $('#mac').textContent = state.mac ? `on ${state.mac}` : '';
-  const active = state.accounts.find((a) => a.active);
-  // The numbers first: they are what a glance is for, and a long name gets cut.
-  $('#accountChip').textContent = `${percent(active?.session)} · ${percent(active?.week)} · ${accountShort(active)}`;
+  renderUsage();
   for (const button of $('#mode').children) button.classList.toggle('on', button.dataset.mode === mode);
   const list = $('#homeList');
   const scroll = list.scrollTop;
@@ -657,7 +746,7 @@ function renderNewList() {
     .map((project) => `<button class="row" data-new="${esc(project.path)}">
       <div class="grow"><div class="title">${esc(project.name)}</div>
       <div class="meta"><span class="time">${esc(ago(project.last))}</span></div></div>
-      <span class="chev">+</span></button>`).join('') || '<div class="empty">No project matches.</div>';
+      <span class="chev">${icon('plus')}</span></button>`).join('') || '<div class="empty">No project matches.</div>';
 }
 $('#newBtn').addEventListener('click', async () => {
   try {
@@ -731,32 +820,46 @@ function rankAccounts(list) {
 // under a finger while the numbers refresh.
 let accountOrder = null;
 
+// Two windows, drawn as the Mac's sidebar draws them. When a window resets
+// is only said while it is in use: an empty one has nothing to give back.
+function meter(account) {
+  const rows = [['5h', account.session], ['Week', account.week]].map(([label, window]) => {
+    const p = window?.percent;
+    const color = !p ? 'var(--muted)' : p >= 85 ? 'var(--red)' : p >= 60 ? 'var(--orange)' : 'var(--green)';
+    const reset = p > 0 ? resetsIn(window) : '';
+    return `<span>${label}</span><span class="bar" style="--c:${color}"><i style="width:${Math.min(p ?? 0, 100)}%"></i></span>`
+      + `<span class="pct" style="--c:${color}">${percent(window)}</span>`
+      + `<span class="reset">${esc(reset && reset[0].toUpperCase() + reset.slice(1))}</span>`;
+  });
+  return `<span class="meter">${rows.join('')}</span>`;
+}
+
+// Under the list: the limits of the account in use, and which one has the
+// most room, so a glance says whether to switch.
+function renderUsage() {
+  const button = $('#accountChip');
+  const active = (state.accounts || []).find((a) => a.active);
+  button.hidden = !active;
+  if (!active) return;
+  const best = state.accounts.find((a) => a.best);
+  const hint = !best ? '' : best === active ? '<span class="most">Most room</span>'
+    : `<span class="most">Most room: ${esc(best.label)}</span>`;
+  const html = meter(active) + `<span class="who">${icon('user')}<b>${esc(active.label)}</b>${hint}</span>`;
+  if (button.dataset.html !== html) { button.innerHTML = html; button.dataset.html = html; }
+}
+
 function renderAccounts(reorder = false) {
   if (reorder || !accountOrder) accountOrder = rankAccounts(state.accounts).map(accountKey);
   const position = (a) => { const i = accountOrder.indexOf(accountKey(a)); return i < 0 ? 1e6 : i; };
-  const bar = (label, window, extra = '') => {
-    const p = window?.percent;
-    const level = p >= 85 ? 'l2' : p >= 60 ? 'l1' : '';
-    return `<span${extra}>${label}</span><div class="bar"><i class="${level}" style="width:${p ?? 0}%"></i></div><span class="n">${percent(window)}</span>`;
-  };
-  const resets = (account) => {
-    const both = [resetsIn(account.session), resetsIn(account.week)];
-    if (!both[0] && !both[1]) return '';
-    return both.map((text) => `<span></span><span class="reset">${esc(text)}</span>`).join('');
-  };
   // A refused account has no numbers to show: one short line says why,
   // the full message is there on hover.
-  const html = [...state.accounts].sort((a, b) => position(a) - position(b)).map((account) => {
-    const tags = (account.best ? '<span class="badge best">most room</span>' : '')
-      + (account.active ? '<span class="badge">in use</span>' : '');
-    return `
-    <button class="account${account.active ? ' active' : ''}${account.problem ? ' refused' : ''}" data-key="${esc(accountKey(account))}">
-      <div class="name"><span>${esc(account.label)}</span>${tags ? `<span class="tags">${tags}</span>` : ''}</div>
+  const html = [...state.accounts].sort((a, b) => position(a) - position(b)).map((account) => `
+    <button class="account${account.active ? ' active' : ''}${account.problem ? ' refused' : ''}" data-key="${esc(accountKey(account))}"${account.active ? ' aria-current="true"' : ''}>
+      <span class="name"><span class="label">${esc(account.label)}</span>${account.best ? '<span class="most">Most room</span>' : ''}${account.active ? icon('check', 'i check') : ''}</span>
       ${account.problem
-        ? `<div class="problem" title="${esc(account.problem)}">${esc(account.problemShort || 'Token rejected')}</div>`
-        : `<div class="bars">${bar('5h', account.session)}${bar('Week', account.week, ' class="wk"')}${resets(account)}</div>`}
-    </button>`;
-  }).join('');
+        ? `<span class="problem" title="${esc(account.problem)}">${esc(account.problemShort || 'Token rejected')}</span>`
+        : meter(account)}
+    </button>`).join('');
   // Only when something changed: a list rebuilt under the pointer can swallow a click.
   const list = $('#accountList');
   if (list.dataset.html !== html) { list.innerHTML = html; list.dataset.html = html; }
@@ -765,6 +868,8 @@ function renderAccounts(reorder = false) {
 $('#accountChip').addEventListener('click', () => {
   if (!state) return;
   renderAccounts(true);
+  // On a laptop the list rises from the footer, just above it.
+  $('#sheet').style.setProperty('--above', `${$('#accountChip').offsetHeight + 8}px`);
   $('#sheet').hidden = false;
 });
 $('#sheetClose').addEventListener('click', () => { $('#sheet').hidden = true; });
@@ -807,12 +912,17 @@ function openChat(id) {
   if (!state) api('/api/state').then((s) => { state = s; }).catch(() => {});
   if (!isWide() && history.state?.tab !== id) history.pushState({ tab: id }, '');
   show('chat');
+  // Measured once it is on screen: hidden, a restored draft measured one line.
+  autosize();
+  // A reload in this browser tab comes back to this conversation.
+  sessionStorage.setItem('claudehub-open', id);
   if (isWide()) renderHome();
   tick();
 }
 
 function leaveChat() {
   chat = null;
+  sessionStorage.removeItem('claudehub-open');
   $('#screen').hidden = true;
   show('home');
   tick();
@@ -890,6 +1000,7 @@ function addTool(box, entry) {
 function appendEntries(box, entries) {
   for (const entry of entries) {
     if (entry.role === 'tool') { addTool(box, entry); continue; }
+    if (entry.role === 'user' && entry.text === '[image]') { box.insertAdjacentHTML('beforeend', `<div class="sent-image">${icon('image')}Image</div>`); continue; }
     let html = '';
     if (entry.role === 'user') {
       html = `<div class="msg user"><div class="bubble">${esc(entry.text)}</div></div>`
@@ -994,12 +1105,16 @@ const input = $('#input');
 function autosize() {
   input.style.height = 'auto';
   input.style.height = Math.min(input.scrollHeight + 2, window.innerHeight * 0.4) + 'px';
+  $('#sendBtn').classList.toggle('ready', !!input.value.trim());
 }
 input.addEventListener('input', () => {
   autosize();
   pruneHeld();
   saveDraft();
 });
+// Typing saves as it goes; leaving the page saves once more, whatever put
+// the text there.
+window.addEventListener('pagehide', () => saveDraft());
 function saveDraft() {
   if (!chat) return;
   if (input.value) localStorage.setItem('claudehub-draft:' + chat.id, input.value);
@@ -1259,13 +1374,13 @@ function renderAttachments() {
   const entries = Object.entries(held.items);
   box.hidden = !entries.length;
   box.innerHTML = entries.map(([key, item]) => {
-    const icon = item.thumb ? `<img src="${esc(item.thumb)}" alt="">`
-      : `<span class="kind" aria-hidden="true">${item.kind === 'text' ? '&#182;' : item.kind === 'image' ? '&#9635;' : '&#128196;'}</span>`;
+    const lead = item.thumb ? `<img src="${esc(item.thumb)}" alt="">`
+      : `<span class="kind" aria-hidden="true">${icon(item.kind === 'text' ? 'text' : item.kind === 'image' ? 'image' : 'file')}</span>`;
     const label = item.kind === 'file' ? item.name : key.slice(1, -1);
     const title = item.kind === 'text' ? 'Tap to put the text itself back in the message' : (item.name || '');
     return `<div class="attachment${item.uploading ? ' uploading' : ''}${item.kind === 'text' ? ' text' : ''}" data-key="${esc(key)}" title="${esc(title)}">
-      ${icon}<span>${esc(item.uploading ? 'Uploading…' : label)}</span>
-      <button type="button" data-remove="${esc(key)}" aria-label="Remove">&times;</button></div>`;
+      ${lead}<span>${esc(item.uploading ? 'Uploading…' : label)}</span>
+      <button type="button" data-remove="${esc(key)}" aria-label="Remove">${icon('x')}</button></div>`;
   }).join('');
 }
 $('#attachments').addEventListener('click', (event) => {
@@ -1391,6 +1506,17 @@ input.addEventListener('paste', (event) => {
     event.preventDefault();
     holdText(text.replace(/\r\n?/g, '\n'));
   }
+});
+
+// Pasting with the message box not focused, say after a click in the
+// conversation: ⌘V still lands in the message. The box takes the focus as
+// the keys go down, before the browser pastes, so the paste above handles it.
+const typing = (el) => el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+document.addEventListener('keydown', (event) => {
+  if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'v' || event.altKey) return;
+  if (!chat || $('#chat').hidden || typing(document.activeElement)) return;
+  if ([...document.querySelectorAll('.sheet, .overlay')].some((el) => !el.hidden)) return;
+  input.focus();
 });
 
 // Dropping files anywhere on the conversation (a laptop).
@@ -1557,7 +1683,7 @@ function markdown(source) {
       const flush = () => {
         if (paragraph.length) out.push(`<p>${paragraph.map(inline).join('<br>')}</p>`);
         paragraph = [];
-        if (list) out.push(`<${list.tag}>${list.items.map((item) => `<li>${inline(item)}</li>`).join('')}</${list.tag}>`);
+        if (list) out.push(`<${list.tag}${list.start > 1 ? ` start="${list.start}"` : ''}>${list.items.map((item) => `<li>${inline(item)}</li>`).join('')}</${list.tag}>`);
         list = null;
       };
       for (const line of lines) {
@@ -1567,7 +1693,7 @@ function markdown(source) {
         else if (item) {
           const tag = item[1] ? 'ol' : 'ul';
           if (paragraph.length || (list && list.tag !== tag)) flush();
-          if (!list) list = { tag, items: [] };
+          if (!list) list = { tag, items: [], start: item[1] ? Number(item[1]) : 1 };
           list.items.push(item[2]);
         } else if (list && /^\s{2,}/.test(line)) {
           list.items[list.items.length - 1] += ' ' + line.trim();
@@ -1597,7 +1723,8 @@ else {
   history.replaceState(null, '');
   tick();
   refreshBell();
-  if (openOnStart) openChat(openOnStart);
+  const reopen = openOnStart || sessionStorage.getItem('claudehub-open');
+  if (reopen) openChat(reopen);
 }
 </script>
 </body>
