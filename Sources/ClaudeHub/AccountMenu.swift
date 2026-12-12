@@ -101,9 +101,10 @@ enum ClaudeCommands {
                     // did establish is said plainly instead of implying more.
                     let checked = accounts.identity(of: saved)
                     done.informativeText = """
-                        \(checked) Every open conversation moves to this account and \
-                        resumes where it was — one that is mid-answer moves when it \
-                        finishes, never interrupted. Shell tabs are left alone.
+                        \(checked) New sessions run as this account, and so does \
+                        every session you restart. What is open now stays where it is: \
+                        a tab on another account shows its name, and a click on that \
+                        moves it.
                         """
                     done.runModal()
                 case .failure(let error):
@@ -367,8 +368,8 @@ struct AccountChip: View {
             return """
                 Sessions run as \(accounts.describe(profile: active)).
                 \(accounts.identity(of: active))
-                Picking an account moves every open conversation to it; one
-                that is busy moves as soon as it is done.
+                New and restarted sessions use it; open ones stay on
+                their account until you move them from their tab.
                 """
         }
         return accounts.current.map { "Sessions run as \($0.email), the signed-in account" }

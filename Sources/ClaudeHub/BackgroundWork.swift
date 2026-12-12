@@ -1,65 +1,9 @@
-import Darwin
 import Foundation
 
-/// What a Claude session still has running after its own turn has ended: the
-/// agents it sent off in the background, and the shell commands it left going
-/// — a build, a deploy it is watching, a loop that wakes it when something is
-/// ready.
-///
-/// None of it shows on screen as "esc to interrupt". The prompt is back and the
-/// session looks idle, yet all of it lives inside the session's process, so
-/// restarting that process — which is what moving a conversation to another
-/// account does — ends every one of them. The session then wakes up on the new
-/// account being told its work "didn't finish before the previous session
-/// ended", and the agent that was meant to pick it up never hears back.
-struct BackgroundWork: Equatable {
-    var agents = 0
-    var shells = 0
-
-    var isEmpty: Bool { agents == 0 && shells == 0 }
-
-    /// "2 background agents and 1 shell command"
-    var summary: String {
-        var parts: [String] = []
-        if agents > 0 { parts.append(agents == 1 ? "1 background agent" : "\(agents) background agents") }
-        if shells > 0 { parts.append(shells == 1 ? "1 shell command" : "\(shells) shell commands") }
-        return parts.joined(separator: " and ")
-    }
-}
-
-/// The shell commands a session is running, counted from the process table.
-///
-/// Claude Code runs every Bash and Monitor command in a shell of its own,
-/// started as a direct child of the `claude` process, and that shell lives
-/// exactly as long as the command does. So the count needs no bookkeeping that
-/// could go stale: a command stopped from the task list, or one that died, is
-/// simply not there any more.
-enum SessionShells {
-    private static let shells: Set<String> = ["zsh", "bash", "sh", "dash", "fish", "ksh", "tcsh", "csh"]
-
-    static func count(under pid: pid_t) -> Int {
-        guard pid > 0 else { return 0 }
-        return children(of: pid).filter { child in
-            guard let path = executable(of: child) else { return false }
-            return shells.contains((path as NSString).lastPathComponent)
-        }.count
-    }
-
-    private static func children(of pid: pid_t) -> [pid_t] {
-        var buffer = [pid_t](repeating: 0, count: 256)
-        let bytes = buffer.withUnsafeMutableBytes { raw in
-            proc_listpids(UInt32(PROC_PPID_ONLY), UInt32(pid), raw.baseAddress, Int32(raw.count))
-        }
-        guard bytes > 0 else { return [] }
-        return buffer.prefix(Int(bytes) / MemoryLayout<pid_t>.size).filter { $0 > 0 }
-    }
-
-    private static func executable(of pid: pid_t) -> String? {
-        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
-        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
-        return length > 0 ? String(cString: buffer) : nil
-    }
-}
+// What a Claude session still has running after its own turn has ended: the
+// agents it sent off in the background. None of it shows on screen as "esc to
+// interrupt" — the prompt is back and the session looks idle — so the sidebar
+// would call it done while its agents are still at work.
 
 /// Follows one session's transcript for the agents it sends off in the
 /// background, and for the notices that say they are done.

@@ -237,6 +237,15 @@ details.tools > summary.error { color: var(--red); }
 .attachment img { width: 34px; height: 34px; object-fit: cover; border-radius: 7px; }
 .attachment span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .attachment button { color: var(--muted); font-size: 16px; padding: 0 4px; }
+.attachment .kind { width: 34px; height: 34px; border-radius: 7px; display: grid; place-items: center; background: var(--raised); font-size: 15px; flex: none; }
+.attachment.uploading { opacity: .55; }
+.attachment.text { cursor: pointer; }
+#chat.dropping::after {
+  content: "Drop to add"; position: absolute; inset: 8px; border: 2px dashed var(--accent); border-radius: 16px;
+  display: grid; place-items: center; font-weight: 600; color: var(--accent);
+  background: color-mix(in srgb, var(--bg) 85%, transparent); z-index: 8; pointer-events: none;
+}
+.status button.move { color: var(--accent); font-weight: 600; white-space: nowrap; }
 .slash { margin: 0 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); flex: none; overflow: hidden; }
 .slash button { display: block; width: 100%; text-align: left; padding: 9px 12px; font-size: 14px; border-bottom: 1px solid var(--line); }
 .slash button:last-child { border-bottom: 0; }
@@ -322,6 +331,7 @@ body.wide .sheet .plain { display: none; }
   <header>
     <button class="back" id="back" aria-label="Back">&lsaquo;</button>
     <div class="titles"><h1 id="chatTitle"></h1><div class="sub" id="chatSub"></div></div>
+    <button class="icon" id="restartBtn" aria-label="Restart this session" title="Restart this session (⌃C and ↻ on the Mac)">&#8635;</button>
     <button class="icon" id="screenBtn" aria-label="Show the terminal" title="Terminal">&#9636;</button>
   </header>
   <main class="scroll" id="messages"></main>
@@ -342,7 +352,7 @@ body.wide .sheet .plain { display: none; }
   <div class="attachments" id="attachments" hidden></div>
   <form class="composer" id="composer">
     <button type="button" class="icon" id="keysBtn" aria-label="Keys" title="Keys">&#9000;</button>
-    <button type="button" class="icon" id="attachBtn" aria-label="Attach a file" title="Attach a file">
+    <button type="button" class="icon" id="attachBtn" aria-label="Add a photo or file" title="Add a photo or file (or paste, or drop it here)">
       <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
            stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
     </button>
@@ -373,7 +383,7 @@ body.wide .sheet .plain { display: none; }
 <div class="sheet" id="sheet" hidden>
   <div class="sheet-card">
     <h2>Account</h2>
-    <div class="meta" style="white-space: normal">Picking one moves every open conversation to it. Busy ones move once they are done.</div>
+    <div class="meta" style="white-space: normal">New sessions, and the ones you restart, run as the account you pick. Open sessions stay on theirs until you move them.</div>
     <div id="accountList"></div>
     <button class="plain" id="sheetClose">Close</button>
   </div>
@@ -722,12 +732,11 @@ $('#accountList').addEventListener('click', async (event) => {
   if (!row) return;
   const account = state.accounts[Number(row.dataset.index)];
   if (!account || account.active) return;
-  if (!confirm(`Move every open conversation to ${account.label}?`)) return;
   try {
     state = await api('/api/account', { profile: account.name });
     renderAccounts();
     renderHome();
-    toast(`Sessions now run as ${account.label}`);
+    toast(`New sessions run as ${account.label}. Open ones move when you restart them.`);
   } catch (error) { if (error.status !== 401) toast(error.message); }
 });
 
@@ -741,8 +750,9 @@ function openChat(id) {
   $('#question').hidden = true;
   const input = $('#input');
   input.value = localStorage.getItem('claudehub-draft:' + id) || '';
+  loadHeld(id);
+  recall = -1;
   autosize();
-  attachments = [];
   renderAttachments();
   $('#slash').hidden = true;
   $('#jump').hidden = true;
@@ -853,13 +863,16 @@ function renderChrome(data) {
   const a = ACTIVITY[tab.activity] || ACTIVITY.stopped;
   let text = esc(a.label);
   if (tab.limit) text = `<span class="warn">${esc(tab.limit)}</span>`;
-  else if (tab.movingTo) text += ` · moves to ${esc(tab.movingTo)} when done`;
+  else if (tab.moveTo) text += ` · on ${esc(tab.account)}`;
   const canStart = tab.activity === 'stopped' || tab.activity === 'dead';
   const working = tab.activity === 'busy' || tab.activity === 'background';
   chat.activity = tab.activity;
+  chat.account = tab.account;
   $('#status').innerHTML = `${dot(tab.activity)}<div class="grow">${text}</div>`
     + (canStart ? `<button class="start" id="startBtn">${tab.activity === 'dead' ? 'Restart' : 'Start'}</button>` : '')
-    + (working ? '<button class="stop" id="stopBtn" title="Esc on the Mac">Stop</button>' : '');
+    + (working ? '<button class="stop" id="stopBtn" title="Esc on the Mac">Stop</button>' : '')
+    + (tab.moveTo && !canStart
+      ? `<button class="move" id="moveBtn" title="Restart it on ${esc(tab.moveTo)}; the conversation carries on">Move to ${esc(tab.moveTo)}</button>` : '');
   $('#sendBtn').disabled = canStart;
 
   const question = $('#question');
@@ -886,6 +899,7 @@ function renderChrome(data) {
 
 $('#status').addEventListener('click', async (event) => {
   if (event.target.id === 'stopBtn') return press('esc');
+  if (event.target.id === 'moveBtn') return restartChat();
   if (event.target.id !== 'startBtn' || !chat) return;
   try { await api('/api/start', { id: chat.id }); toast('Starting…'); } catch (error) { toast(error.message); }
 });
@@ -933,38 +947,113 @@ function autosize() {
 }
 input.addEventListener('input', () => {
   autosize();
-  if (chat) localStorage.setItem('claudehub-draft:' + chat.id, input.value);
+  pruneHeld();
+  saveDraft();
 });
+function saveDraft() {
+  if (!chat) return;
+  if (input.value) localStorage.setItem('claudehub-draft:' + chat.id, input.value);
+  else localStorage.removeItem('claudehub-draft:' + chat.id);
+  saveHeld();
+}
+
 // With a real keyboard (the Air), Return sends and Shift-Return is a new line;
-// on a phone, Return is a new line and the button sends.
+// on a phone, Return is a new line and the button sends. Esc stops Claude, the
+// way it does on the Mac, and ↑ in an empty box brings back what you sent.
 const fineKeyboard = matchMedia('(pointer: fine)').matches;
 input.addEventListener('keydown', (event) => {
-  if (fineKeyboard && event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+  if (event.isComposing) return;
+  if (fineKeyboard && event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault();
-    send();
+    return send();
+  }
+  if (event.key === 'Escape') {
+    if (!$('#slash').hidden) { $('#slash').hidden = true; return; }
+    if (chat && (chat.activity === 'busy' || chat.activity === 'background')) press('esc');
+    return;
+  }
+  if (event.key === 'Backspace' && input.selectionStart === input.selectionEnd && removeHeldBeforeCaret()) {
+    event.preventDefault();
+    return;
+  }
+  if (fineKeyboard && (event.key === 'ArrowUp' || event.key === 'ArrowDown') && recallFrom(event.key === 'ArrowUp')) {
+    event.preventDefault();
   }
 });
 $('#composer').addEventListener('submit', (event) => { event.preventDefault(); send(); });
 
+// What was sent from this device, newest last, for ↑.
+let recall = -1;
+const sentKey = () => 'claudehub-sent:' + (chat?.id || '');
+function sentList() { try { return JSON.parse(localStorage.getItem(sentKey()) || '[]'); } catch { return []; } }
+function rememberSent(text) {
+  if (!text || /\n/.test(text) && text.length > 2000) return;
+  const list = sentList().filter((item) => item !== text);
+  list.push(text);
+  localStorage.setItem(sentKey(), JSON.stringify(list.slice(-20)));
+}
+function recallFrom(up) {
+  const list = sentList();
+  // Only from an empty box, or while already walking through the list.
+  if (!list.length || (recall < 0 && (!up || input.value))) return false;
+  if (recall >= 0 && input.value !== list[list.length - 1 - recall]) { recall = -1; return false; }
+  recall = up ? Math.min(recall + 1, list.length - 1) : recall - 1;
+  input.value = recall < 0 ? '' : list[list.length - 1 - recall];
+  autosize();
+  input.setSelectionRange(input.value.length, input.value.length);
+  return true;
+}
+
+// The message as the Mac should receive it: the pasted texts and file paths
+// put back in place of their stand-ins, and the pictures as pictures.
+function compose() {
+  const text = input.value;
+  const parts = [];
+  const addText = (piece) => {
+    if (!piece) return;
+    const last = parts[parts.length - 1];
+    if (last && last.text !== undefined) last.text += piece; else parts.push({ text: piece });
+  };
+  let at = 0;
+  for (const match of text.matchAll(HELD_PATTERN)) {
+    const item = held.items[match[0]];
+    if (!item) continue;
+    addText(text.slice(at, match.index));
+    if (item.kind === 'image') parts.push({ image: item.path });
+    else if (item.kind === 'text') addText(item.text);
+    else addText(item.path);
+    at = match.index + match[0].length;
+  }
+  addText(text.slice(at));
+  // Trimmed at both ends, as a typed message would be.
+  if (parts[0]?.text !== undefined) parts[0].text = parts[0].text.replace(/^\s+/, '');
+  const end = parts[parts.length - 1];
+  if (end?.text !== undefined) end.text = end.text.replace(/\s+$/, '');
+  const kept = parts.filter((part) => part.image || part.text);
+  if (!kept.length) return null;
+  if (!kept.some((part) => part.image)) return { text: kept.map((part) => part.text).join('') };
+  return { parts: kept };
+}
+
 async function send(force = false) {
-  const typed = input.value.trim();
-  const files = attachments.map((a) => a.path);
-  if ((!typed && !files.length) || !chat) return;
-  // Paths on lines of their own after the message: Claude opens them.
-  const text = [typed, ...files].filter(Boolean).join(typed && files.length ? '\n\n' : '\n');
+  if (!chat) return;
+  if (Object.values(held.items).some((item) => item.uploading)) return toast('Still uploading. One moment.');
+  const message = compose();
+  if (!message) return;
   const button = $('#sendBtn');
   button.disabled = true;
   try {
-    await api('/api/send', { id: chat.id, text, force });
+    await api('/api/send', { id: chat.id, ...message, force });
     if (chat.activity === 'busy' || chat.activity === 'background') {
       toast('Queued. Claude reads it when this turn is done.');
     }
+    if (!Object.keys(held.items).length) rememberSent(input.value.trim());
+    recall = -1;
     input.value = '';
     autosize();
-    attachments = [];
-    renderAttachments();
+    clearHeld();
     $('#slash').hidden = true;
-    localStorage.removeItem('claudehub-draft:' + chat.id);
+    saveDraft();
     setTimeout(tick, 400);
   } catch (error) {
     if (error.data?.code === 'draft') {
@@ -981,6 +1070,40 @@ async function send(force = false) {
     button.disabled = false;
   }
 }
+
+// ---------- Restarting: what ⌃C and ↻ do on the Mac, which also moves the
+// session to the account picked now
+
+async function restartChat() {
+  if (!chat) return;
+  const id = chat.id;
+  let force = false;
+  for (;;) {
+    try {
+      const { tab } = await api('/api/restart', { id, force });
+      toast(`Restarting on ${tab?.account || 'the account in use'}…`);
+      setTimeout(tick, 800);
+      return;
+    } catch (error) {
+      if (error.data?.code === 'working' && !force) {
+        const work = error.data.work || 'Claude is busy';
+        if (!confirm(`${work[0].toUpperCase()}${work.slice(1)}.\n\nRestarting stops that. Restart anyway?`)) return;
+        force = true;
+        continue;
+      }
+      if (error.status !== 401) toast(error.message);
+      return;
+    }
+  }
+}
+
+$('#restartBtn').addEventListener('click', () => {
+  if (!chat || !state) return;
+  const active = state.accounts.find((account) => account.active);
+  const on = active ? accountShort(active) : 'the account in use';
+  if (!confirm(`Restart this session on ${on}?\n\nIt carries on where it was, with what you typed on the Mac.`)) return;
+  restartChat();
+});
 
 // ---------- Two-step login
 
@@ -1009,23 +1132,240 @@ $('#loginCode').addEventListener('input', (event) => {
   if (event.target.value.replace(/\D/g, '').length === 6) $('#loginForm').requestSubmit();
 });
 
-// ---------- Uploads: the file is kept on the Mac and its path goes along with the message
+// ---------- Pastes, pictures and files: held beside the text, the way Claude
+// Code does it — a stand-in like [Image #1] or [Pasted text #2 +8 lines] marks
+// the place, and the content goes in there when the message is sent. Delete
+// the stand-in and the thing goes with it.
 
-let attachments = [];   // { name, path, preview }
+const HELD_PATTERN = /\[(?:Image|Pasted text|File) #\d+[^\]\n]*\]/g;
+let held = { next: 1, items: {} };   // items: stand-in → { kind, path, name, text, thumb, uploading }
+const heldKey = (id) => 'claudehub-held:' + id;
+
+function loadHeld(id) {
+  try { held = JSON.parse(localStorage.getItem(heldKey(id)) || 'null') || { next: 1, items: {} }; }
+  catch { held = { next: 1, items: {} }; }
+  // An upload that was cut off by leaving the page never finished.
+  for (const [key, item] of Object.entries(held.items)) if (item.uploading) delete held.items[key];
+  pruneHeld();
+}
+function saveHeld() {
+  if (!chat) return;
+  const settled = Object.fromEntries(Object.entries(held.items).filter(([, item]) => !item.uploading));
+  if (Object.keys(settled).length) {
+    try { localStorage.setItem(heldKey(chat.id), JSON.stringify({ next: held.next, items: settled })); } catch { /* full */ }
+  } else localStorage.removeItem(heldKey(chat.id));
+}
+function clearHeld() {
+  held = { next: 1, items: {} };
+  renderAttachments();
+}
+// What is no longer in the text is no longer held.
+function pruneHeld() {
+  let changed = false;
+  for (const key of Object.keys(held.items)) {
+    if (!input.value.includes(key)) { delete held.items[key]; changed = true; }
+  }
+  if (!Object.keys(held.items).length && held.next !== 1 && !input.value) held.next = 1;
+  if (changed) renderAttachments();
+}
+
+// Puts text where the caret is, with a space after it, as typing would.
+function insertAtCaret(text) {
+  const start = input.selectionStart ?? input.value.length;
+  const end = input.selectionEnd ?? start;
+  const before = input.value.slice(0, start);
+  const pad = before && !/\s$/.test(before) ? ' ' : '';
+  input.setRangeText(pad + text + ' ', start, end, 'end');
+  autosize();
+}
+
+// One space where a stand-in was taken out from between two words, not two.
+function closeGap() {
+  const at = input.selectionStart;
+  if (input.value[at - 1] === ' ' && input.value[at] === ' ') input.setRangeText('', at, at + 1, 'end');
+}
+
+// Backspace right after a stand-in takes the whole of it, as in Claude Code.
+function removeHeldBeforeCaret() {
+  const caret = input.selectionStart;
+  const before = input.value.slice(0, caret);
+  const match = before.match(/\[(?:Image|Pasted text|File) #\d+[^\]\n]*\] ?$/);
+  if (!match || !held.items[match[0].trimEnd()]) return false;
+  input.setRangeText('', caret - match[0].length, caret, 'end');
+  closeGap();
+  autosize();
+  pruneHeld();
+  saveDraft();
+  return true;
+}
+
 function renderAttachments() {
   const box = $('#attachments');
-  box.hidden = !attachments.length;
-  box.innerHTML = attachments.map((a, index) => `<div class="attachment">
-    ${a.preview ? `<img src="${a.preview}" alt="">` : '<span aria-hidden="true">&#128196;</span>'}
-    <span>${esc(a.name)}</span><button type="button" data-remove="${index}" aria-label="Remove">&times;</button></div>`).join('');
+  const entries = Object.entries(held.items);
+  box.hidden = !entries.length;
+  box.innerHTML = entries.map(([key, item]) => {
+    const icon = item.thumb ? `<img src="${esc(item.thumb)}" alt="">`
+      : `<span class="kind" aria-hidden="true">${item.kind === 'text' ? '&#182;' : item.kind === 'image' ? '&#9635;' : '&#128196;'}</span>`;
+    const label = item.kind === 'file' ? item.name : key.slice(1, -1);
+    const title = item.kind === 'text' ? 'Tap to put the text itself back in the message' : (item.name || '');
+    return `<div class="attachment${item.uploading ? ' uploading' : ''}${item.kind === 'text' ? ' text' : ''}" data-key="${esc(key)}" title="${esc(title)}">
+      ${icon}<span>${esc(item.uploading ? 'Uploading…' : label)}</span>
+      <button type="button" data-remove="${esc(key)}" aria-label="Remove">&times;</button></div>`;
+  }).join('');
 }
 $('#attachments').addEventListener('click', (event) => {
-  const button = event.target.closest('[data-remove]');
-  if (!button) return;
-  const [removed] = attachments.splice(Number(button.dataset.remove), 1);
-  if (removed?.preview) URL.revokeObjectURL(removed.preview);
+  const remove = event.target.closest('[data-remove]');
+  const chip = event.target.closest('[data-key]');
+  if (!chip) return;
+  const key = chip.dataset.key;
+  const item = held.items[key];
+  if (!item) return;
+  // ✕ takes it out; a tap on a pasted text unfolds it into the message.
+  const replacement = remove ? '' : item.kind === 'text' ? item.text : null;
+  if (replacement === null) return;
+  const at = input.value.indexOf(key);
+  if (at >= 0) {
+    let end = at + key.length;
+    if (!replacement && input.value[end] === ' ') end += 1;
+    input.setRangeText(replacement, at, end, 'end');
+    if (!replacement) closeGap();
+  }
+  delete held.items[key];
+  autosize();
   renderAttachments();
+  saveDraft();
 });
+
+// A long paste becomes a stand-in, the way Claude Code shows one; a short one
+// stays as text.
+function holdText(text) {
+  const lines = (text.match(/\n/g) || []).length;
+  const key = `[Pasted text #${held.next++}${lines ? ` +${lines} lines` : ''}]`;
+  held.items[key] = { kind: 'text', text };
+  insertAtCaret(key);
+  renderAttachments();
+  saveDraft();
+}
+
+async function holdFile(file) {
+  const image = file.type.startsWith('image/');
+  const number = held.next++;
+  // Each file is a stand-in straight away; it says "Uploading…" until it is on the Mac.
+  const provisional = image ? `[Image #${number}]` : `[File #${number} ${cleanName(file.name)}]`;
+  held.items[provisional] = { kind: image ? 'image' : 'file', name: file.name, uploading: true };
+  insertAtCaret(provisional);
+  renderAttachments();
+  try {
+    const body = image ? await shrink(file) : file;
+    const response = await fetch('/api/upload', {
+      method: 'POST',
+      headers: { ...authHeaders(), 'X-File-Name': encodeURIComponent(body.name || file.name || 'file'),
+                 'Content-Type': body.type || 'application/octet-stream' },
+      body,
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || `Upload failed (${response.status})`);
+    const item = held.items[provisional];
+    if (!item) return;   // taken out while it was uploading
+    Object.assign(item, { path: data.path, name: data.name, uploading: false });
+    if (image) item.thumb = await thumbnail(file);
+  } catch (error) {
+    // Gone again, stand-in and all: nothing to send.
+    delete held.items[provisional];
+    const at = input.value.indexOf(provisional);
+    if (at >= 0) input.setRangeText('', at, at + provisional.length + (input.value[at + provisional.length] === ' ' ? 1 : 0), 'end');
+    autosize();
+    toast(error.message || 'Upload failed');
+  }
+  renderAttachments();
+  saveDraft();
+}
+
+function cleanName(name) {
+  return String(name || 'file').replace(/[\[\]\n]/g, '').slice(-40);
+}
+
+// A photo from a phone is a dozen megapixels; Claude looks at far fewer. A
+// screenshot is left as it is, so its text stays sharp.
+async function shrink(file) {
+  const photo = /image\/(jpeg|heic|heif)/.test(file.type);
+  if (!photo || file.size < 1.5e6 || !window.createImageBitmap) return file;
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, 2048 / Math.max(bitmap.width, bitmap.height));
+    if (scale === 1 && file.type === 'image/jpeg') return file;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((done) => canvas.toBlob(done, 'image/jpeg', 0.85));
+    if (!blob) return file;
+    return new File([blob], (file.name || 'photo').replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' });
+  } catch { return file; }
+}
+
+// A small picture for the chip, small enough to keep with the draft.
+async function thumbnail(file) {
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = 68 / Math.max(bitmap.width, bitmap.height);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.7);
+  } catch { return null; }
+}
+
+function holdFiles(files) {
+  for (const file of files) holdFile(file);
+  input.focus();
+}
+
+// Pasting: a picture or a file is held; a long text too.
+input.addEventListener('paste', (event) => {
+  const data = event.clipboardData;
+  if (!data || !chat) return;
+  const files = [...data.files];
+  if (files.length) {
+    event.preventDefault();
+    return holdFiles(files);
+  }
+  const text = data.getData('text/plain');
+  if (text && ((text.match(/\n/g) || []).length >= 3 || text.length > 800)) {
+    event.preventDefault();
+    holdText(text.replace(/\r\n?/g, '\n'));
+  }
+});
+
+// Dropping files anywhere on the conversation (a laptop).
+let dragDepth = 0;
+const carriesFiles = (event) => [...(event.dataTransfer?.types || [])].includes('Files');
+$('#chat').addEventListener('dragenter', (event) => {
+  if (!carriesFiles(event) || !chat) return;
+  event.preventDefault();
+  dragDepth += 1;
+  $('#chat').classList.add('dropping');
+});
+$('#chat').addEventListener('dragover', (event) => {
+  if (!carriesFiles(event) || !chat) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = 'copy';
+});
+$('#chat').addEventListener('dragleave', () => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (!dragDepth) $('#chat').classList.remove('dropping');
+});
+$('#chat').addEventListener('drop', (event) => {
+  dragDepth = 0;
+  $('#chat').classList.remove('dropping');
+  if (!carriesFiles(event) || !chat) return;
+  event.preventDefault();
+  holdFiles([...event.dataTransfer.files]);
+});
+// A file dropped beside the conversation must not open in place of the app.
+window.addEventListener('dragover', (event) => { if (carriesFiles(event)) event.preventDefault(); });
+window.addEventListener('drop', (event) => { if (carriesFiles(event)) event.preventDefault(); });
 
 // ---------- Slash commands: suggestions while the message starts with /
 
@@ -1059,31 +1399,10 @@ $('#slash').addEventListener('click', (event) => {
 input.addEventListener('input', renderSlash);
 
 $('#attachBtn').addEventListener('click', () => $('#fileInput').click());
-$('#fileInput').addEventListener('change', async (event) => {
+$('#fileInput').addEventListener('change', (event) => {
   const files = [...event.target.files];
   event.target.value = '';
-  for (const file of files) {
-    toast(`Uploading ${file.name}…`);
-    try {
-      const response = await fetch('/api/upload', {
-        method: 'POST',
-        headers: { ...authHeaders(), 'X-File-Name': encodeURIComponent(file.name),
-                   'Content-Type': file.type || 'application/octet-stream' },
-        body: file,
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error || `Upload failed (${response.status})`);
-      attachments.push({
-        name: data.name, path: data.path,
-        preview: file.type.startsWith('image/') ? URL.createObjectURL(file) : null,
-      });
-      renderAttachments();
-      $('#toast').hidden = true;
-    } catch (error) {
-      toast(error.message);
-    }
-  }
-  $('#input').focus();
+  holdFiles(files);
 });
 
 // ---------- Notifications (Web Push; needs HTTPS and, on an iPhone, the Home Screen app)

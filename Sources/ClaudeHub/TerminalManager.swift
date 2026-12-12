@@ -46,38 +46,17 @@ final class TerminalManager: NSObject, ObservableObject {
         var pastedImageAt: Date?
         var clipboard: PasteMemory.Clipboard?
         var imagesBefore = 0
+        /// A message from the phone rather than a draft being put back: it
+        /// goes into whatever the prompt holds, and Return sends it at the end.
+        var sends = false
     }
 
     /// How long an image gets to arrive before the file path is typed instead.
     private static let imageWait: TimeInterval = 5
 
-    /// Why a tab has not moved to the new account yet.
-    enum SwitchHold: Equatable {
-        /// Mid-answer, or waiting on a permission prompt.
-        case busy
-        /// The prompt holds something neither the screen nor `PasteMemory` can
-        /// give back — an image from Claude in Chrome, say, or a paste from
-        /// before this app was watching.
-        case attachment
-        /// The answer is done, but agents or commands it started are still
-        /// running inside the session's process.
-        case background(BackgroundWork)
-    }
-
-    /// Tabs that could not move when the account changed: they move as soon as
-    /// the reason is gone. Nothing is interrupted, and nothing is lost.
-    private var deferredSwitches: [String: (tab: TerminalTab, account: String, hold: SwitchHold)] = [:]
     /// Per conversation: the agents its transcript says are out — see
     /// `BackgroundWork`.
     private var agentLedgers: [String: AgentLedger] = [:]
-    /// Since when each tab has been seen with nothing going on at all: no
-    /// answer, no question, no work behind its prompt. Nil while something is.
-    private var quietSince: [String: Date] = [:]
-    /// How long a tab has to have been quiet before a switch that waited for
-    /// it moves it. One quiet look proves little: a turn ends a moment before
-    /// the next one starts — an agent reporting back, a queued message — and
-    /// a screen can look quiet for a frame while it is redrawn.
-    private static let quietBeforeMove: TimeInterval = 10
     /// Sessions that answered while you were elsewhere. Cleared by looking at
     /// them, which is the only thing that should clear it.
     @Published private(set) var unread: Set<String> = []
@@ -153,6 +132,15 @@ final class TerminalManager: NSObject, ObservableObject {
                 // be set up for it: Shift+Enter as the CSI u sequence.
                 let cursor = (terminal as? DroppableTerminalView)?.isCursorAgent == true
                 terminal.send(txt: cursor ? "\u{1b}[13;2u" : "\u{1b}\r")
+                return nil
+            }
+            // A session that has ended — ⌃C twice — starts again on Return,
+            // on the account picked now: the keyboard way to move it.
+            if event.keyCode == 36 || event.keyCode == 76,
+               event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+               let terminal = NSApp.keyWindow?.firstResponder as? DroppableTerminalView,
+               let tabID = terminal.tabID, self?.deadTabs.contains(tabID) == true {
+                NotificationCenter.default.post(name: .restartTab, object: tabID)
                 return nil
             }
             // ⌃V is Claude Code's own image paste: the keystroke is all the
@@ -575,14 +563,23 @@ final class TerminalManager: NSObject, ObservableObject {
     /// The saved account this tab was meant to run as but could not.
     func fallbackAccount(of tabID: String) -> String? { fellBack[tabID] }
 
+    /// A running conversation on another account than the one new sessions
+    /// use — and not one opened as a particular account on purpose. A restart
+    /// moves it.
+    func runsOnOtherAccount(_ tab: TerminalTab) -> Bool {
+        guard tab.isConversation, tab.profile == nil, !tab.pinnedToSignedIn,
+              terminals[tab.id] != nil, !deadTabs.contains(tab.id), fellBack[tab.id] == nil else { return false }
+        return launchedProfile[tab.id] != TokenStore.activeProfile
+    }
+
     /// Restart a tab, whether its process ended or is still running.
     ///
     /// A live process is stopped first: dropping the reference would leave it
     /// running on the old account, still holding that token, invisible.
     func relaunch(_ tab: TerminalTab) {
         if let view = terminals.removeValue(forKey: tab.id), !deadTabs.contains(tab.id) {
-            // Switching account restarts the session; what you were halfway
-            // through typing should survive that — including the pastes in it,
+            // Moving to another account restarts the session; what you were
+            // halfway through typing should survive that — including the pastes in it,
             // which are replayed from what went in rather than read off the
             // screen, where they are only a stand-in.
             // Only Claude Code's prompt can be read back that way.
@@ -605,86 +602,43 @@ final class TerminalManager: NSObject, ObservableObject {
 
     private func forgetBackgroundWork(of tabID: String) {
         agentLedgers[tabID] = nil
-        quietSince[tabID] = nil
     }
 
-    /// Moves every open conversation onto the account that is active now.
+    /// What restarting this tab would cut off, in a few words, or nil when
+    /// nothing is going on in it.
     ///
-    /// Switching account used to apply only to what you opened next, which
-    /// meant the window could show four tabs under one account label while
-    /// three of them ran as somebody else. A conversation survives this: it
-    /// resumes from its transcript, on the new account. Shells and one-shot
-    /// `claude auth` tabs are left alone — restarting those would throw away
-    /// what you were doing in them, and they are not conversations.
-    ///
-    /// Only the visible tab starts again immediately; the rest start as you
-    /// come back to them, which is also when they would have cost anything.
-    @discardableResult
-    func restartConversations(_ tabs: [TerminalTab]) -> Int {
-        let target = TokenStore.activeProfile ?? "the signed-in account"
-        var moved = 0
-        for tab in tabs where tab.isConversation {
-            if let hold = hold(on: tab) {
-                deferredSwitches[tab.id] = (tab, target, hold)
-            } else {
-                relaunch(tab)
-                moved += 1
-            }
-        }
-        return moved
-    }
-
-    /// What stands in the way of moving this tab right now, if anything.
-    ///
-    /// A session that is working, or waiting for you to answer a permission
-    /// prompt, is not something to kill. A prompt holding a paste used to be
-    /// just as untouchable — the content lives in Claude Code's memory and the
-    /// screen shows only a stand-in for it — but a paste this app saw go in is
-    /// remembered and can be put back, so only what `PasteMemory` cannot
-    /// reproduce still holds the tab where it is.
-    private func hold(on tab: TerminalTab) -> SwitchHold? {
-        guard let view = terminals[tab.id], !deadTabs.contains(tab.id) else { return nil }
-        if let draft = Self.draft(of: view), PasteMemory.shared.plan(for: draft, tab: tab.id) == nil {
-            return .attachment
-        }
-        switch activity(of: tab.id) {
-        case .idle, .finished, .stopped, .dead, .background: break
-        case .busy, .needsInput: return .busy
-        }
-        // The rest is asked afresh, since the last look may be a few seconds
-        // old. What the session says about itself first: it sees what the
-        // screen may not show.
+    /// Picking another account no longer restarts anything by itself: a
+    /// conversation stays on the account it started with until you move it —
+    /// from the tab, from the phone, or by ending it with ⌃C and starting it
+    /// again. Deciding on its own when a session was safe to restart is what
+    /// kept cutting off answers, agents and the commands they were watching,
+    /// and what left other tabs waiting for a quiet moment that never came.
+    /// So this only answers the question before you are asked to confirm.
+    func workInProgress(of tab: TerminalTab) -> String? {
+        guard let view = terminals[tab.id], !deadTabs.contains(tab.id), view.process.running else { return nil }
         let status = sessionStatus(of: tab.id)
-        // A quiet prompt is not enough: agents and commands the session left
-        // running end with its process.
-        let work = lookForBackgroundWork(tab.id)
-        var reason: SwitchHold?
-        if !work.isEmpty {
-            reason = .background(work)
-        } else if status == .shell {
-            reason = .background(BackgroundWork(shells: 1))
-        } else if let status, status != .idle {
-            reason = .busy
+        var parts: [String] = []
+        switch activity(of: tab.id) {
+        case .busy: parts.append("Claude is answering")
+        case .needsInput: parts.append("Claude is waiting for an answer from you")
+        default: if status == .busy { parts.append("Claude is working") }
         }
-        if let reason {
-            quietSince[tab.id] = nil
-            return reason
+        let agents = agentsOut(tab.id, status: status)
+        if agents > 0 { parts.append(agents == 1 ? "1 background agent is running" : "\(agents) background agents are running") }
+        if status == .shell { parts.append("a background command is running") }
+        if parts.isEmpty, let draft = Self.draft(of: view),
+           PasteMemory.shared.plan(for: draft, tab: tab.id) == nil {
+            // The rest of a draft comes back after a restart; this does not.
+            parts.append("the prompt holds an attachment that cannot be put back")
         }
-        guard let since = quietSince[tab.id],
-              Date().timeIntervalSince(since) >= Self.quietBeforeMove else { return .busy }
-        // Without the session's own word there is only the screen, and
-        // scrolled back it shows history rather than the session.
-        if status == nil, !Self.isAtBottom(view) { return .busy }
-        return nil
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 
-    /// What a conversation has running behind its prompt right now.
-    private func lookForBackgroundWork(_ tabID: String) -> BackgroundWork {
-        guard let view = terminals[tabID], !deadTabs.contains(tabID),
-              let ledger = agentLedgers[tabID] else { return BackgroundWork() }
-        // The shell `claude` was exec'd from: the pid is the session's own.
-        let shells = view.process.running ? SessionShells.count(under: view.process.shellPid) : 0
-        return BackgroundWork(agents: ledger.agentsRunning(shellsRunning: shells > 0), shells: shells)
+    /// The agents a conversation sent off that have not reported back.
+    private func agentsOut(_ tabID: String, status: SessionStatus?) -> Int {
+        guard let ledger = agentLedgers[tabID] else { return 0 }
+        // An agent waiting on a command it started is not a stale one.
+        return ledger.agentsRunning(shellsRunning: status == .shell)
     }
 
     /// What Claude Code says this tab's session is doing — see
@@ -695,33 +649,6 @@ final class TerminalManager: NSObject, ObservableObject {
               view.process.running else { return nil }
         // `claude` is exec'd from the shell it was started with: same pid.
         return SessionStatus.read(pid: view.process.shellPid, launched: launchedAt[tabID])
-    }
-
-    /// The account a tab will move to once it can, and why it has not yet.
-    func pendingSwitch(of tabID: String) -> (account: String, hold: SwitchHold)? {
-        guard let pending = deferredSwitches[tabID] else { return nil }
-        return (pending.account, pending.hold)
-    }
-
-    /// Moves the tabs that were busy when the account changed, now that they
-    /// are not.
-    private func applyDeferredSwitches() {
-        guard !deferredSwitches.isEmpty else { return }
-        for (id, pending) in deferredSwitches {
-            guard terminals[id] != nil else {
-                deferredSwitches[id] = nil
-                continue
-            }
-            // The same test that held it back, asked again: sent the paste, or
-            // finished the answer, and it can move. Until then the tab says
-            // what it is waiting for now, which may not be what held it first.
-            if let hold = hold(on: pending.tab) {
-                if hold != pending.hold { deferredSwitches[id]?.hold = hold }
-                continue
-            }
-            deferredSwitches[id] = nil
-            relaunch(pending.tab)
-        }
     }
 
     func closeTerminal(for tabID: String) {
@@ -737,7 +664,6 @@ final class TerminalManager: NSObject, ObservableObject {
         PasteMemory.shared.forget(tab: tabID, deletingImages: true)
         finishedAt[tabID] = nil
         markRead(tabID)
-        deferredSwitches[tabID] = nil
         forgetBackgroundWork(of: tabID)
         deadTabs.remove(tabID)
         generation += 1
@@ -833,23 +759,17 @@ final class TerminalManager: NSObject, ObservableObject {
             let cursor = cursorTabs.contains(id)
             var state = cursor ? Self.classifyCursor(screen) : Self.classify(screen)
             let status = sessionStatus(of: id)
-            var work = BackgroundWork()
             if state == .idle {
                 // The prompt is back, but agents it sent off may still be at
                 // work: that session is not waiting for you yet.
-                if agentLedgers[id] != nil { work = lookForBackgroundWork(id) }
+                let agents = agentsOut(id, status: status)
                 // And the screen can look quiet when the session is not — see
                 // `SessionStatus`.
                 switch status {
-                case .busy?: state = work.agents > 0 ? .background : .busy
+                case .busy?: state = agents > 0 ? .background : .busy
                 case .waiting?: state = .needsInput
-                case .shell?, .idle?, nil: if work.agents > 0 { state = .background }
+                case .shell?, .idle?, nil: if agents > 0 { state = .background }
                 }
-            }
-            if state == .idle, work.isEmpty, status == nil || status == .idle {
-                if quietSince[id] == nil { quietSince[id] = Date() }
-            } else {
-                quietSince[id] = nil
             }
             if state.isWorking, activity[id]?.isWorking != true { busySince[id] = Date() }
 
@@ -885,7 +805,6 @@ final class TerminalManager: NSObject, ObservableObject {
             unread.formUnion(finished)
             updateDockBadge()
         }
-        applyDeferredSwitches()
         restoreDrafts()
         if next.values.contains(where: \.pulses) {
             PulseClock.shared.blink()
@@ -917,8 +836,11 @@ final class TerminalManager: NSObject, ObservableObject {
     /// and the next one picks it up when the prompt says the image landed.
     private func advanceRestore(_ id: String, in view: LocalProcessTerminalView) {
         guard var restore = pendingRestores[id] else { return }
-        if restore.index == 0, restore.pastedImageAt == nil,
-           !Self.promptIsEmpty(Self.visibleText(of: view)) { return }
+        if restore.index == 0, restore.pastedImageAt == nil {
+            let screen = Self.visibleText(of: view)
+            // A draft waits for an empty prompt; a message only for a prompt.
+            if restore.sends ? Self.promptLine(screen) == nil : !Self.promptIsEmpty(screen) { return }
+        }
 
         while restore.index < restore.steps.count {
             switch restore.steps[restore.index] {
@@ -956,6 +878,12 @@ final class TerminalManager: NSObject, ObservableObject {
             }
         }
         pendingRestores[id] = nil
+        if restore.sends {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self, weak view] in
+                view?.send(txt: "\r")
+                self?.confirmSubmitted(id, attemptsLeft: 3)
+            }
+        }
     }
 
     /// Gives the clipboard back if a restore is holding it, for the one moment
@@ -1171,6 +1099,23 @@ final class TerminalManager: NSObject, ObservableObject {
         }
         return true
     }
+
+    /// A message with images in it, sent the way the Mac's own ⌘V would put it
+    /// together: the text as pastes, each image through the clipboard so it
+    /// arrives as a picture — `[Image #1]` — rather than a path Claude has to
+    /// open. It runs over the next few beats, so the answer here is only
+    /// whether it could start.
+    @discardableResult
+    func submit(_ steps: [PasteMemory.Step], to tabID: String) -> Bool {
+        guard terminals[tabID] != nil, !deadTabs.contains(tabID), pendingRestores[tabID] == nil else { return false }
+        var restore = Restore(steps: steps)
+        restore.sends = true
+        pendingRestores[tabID] = restore
+        return true
+    }
+
+    /// Whether a draft is still being put back, or a message still typed in.
+    func isRestoring(_ tabID: String) -> Bool { pendingRestores[tabID] != nil }
 
     private func confirmSubmitted(_ tabID: String, attemptsLeft: Int) {
         guard attemptsLeft > 0 else { return }
@@ -1437,7 +1382,7 @@ extension TerminalManager: LocalProcessTerminalViewDelegate {
     func processTerminated(source: TerminalView, exitCode: Int32?) {
         DispatchQueue.main.async {
             source.getTerminal().feed(
-                text: "\r\n\u{1b}[90m── session ended (exit \(exitCode.map(String.init) ?? "?")) — ↻ on the tab restarts it ──\u{1b}[0m\r\n"
+                text: "\r\n\u{1b}[90m── session ended (exit \(exitCode.map(String.init) ?? "?")) — Return or ↻ on the tab starts it again ──\u{1b}[0m\r\n"
             )
             if let key = self.terminals.first(where: { $0.value === source })?.key {
                 self.deadTabs.insert(key)
