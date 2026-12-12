@@ -2137,6 +2137,18 @@ document.addEventListener('keydown', (event) => {
   input.focus();
 });
 
+// A click in the conversation puts the caret in the message box, the way a
+// chat app does, so the next keystroke is a word of the message. Text that
+// was selected to copy stays selected; links, buttons and the tool lines keep
+// their own click. With a mouse only: on a phone a tap there would pull up
+// the keyboard, which is not what a tap to scroll or read means.
+$('#messages').addEventListener('click', (event) => {
+  if (!fineKeyboard || !chat) return;
+  if (event.target.closest('a, button, summary, input, textarea, select, label, iframe, [data-delete]')) return;
+  if (!(window.getSelection()?.isCollapsed ?? true)) return;
+  input.focus({ preventScroll: true });
+});
+
 // Dropping files anywhere on the conversation (a laptop).
 let dragDepth = 0;
 const carriesFiles = (event) => [...(event.dataTransfer?.types || [])].includes('Files');
