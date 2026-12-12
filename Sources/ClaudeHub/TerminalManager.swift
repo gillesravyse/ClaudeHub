@@ -1067,8 +1067,14 @@ final class TerminalManager: NSObject, ObservableObject {
     /// On screen that gap is a space, and everything that reads the screen
     /// means the space: a prompt read as text otherwise loses every gap
     /// between words, and typing it back sends NULs the terminal drops.
+    ///
+    /// The prompt's own gap is a no-break space now: Claude Code draws
+    /// `❯\u{a0}`, not `❯ `. Read as anything but a space, an empty prompt
+    /// looked like one holding text — so slash commands were typed and never
+    /// sent, and a prompt kept across an account switch was never put back.
     private static func readable(_ text: String) -> String {
         text.replacingOccurrences(of: "\0", with: " ")
+            .replacingOccurrences(of: "\u{a0}", with: " ")
     }
 
     /// The login URL a `claude auth` tab prints, rejoined.
