@@ -802,6 +802,9 @@ function openChat(id) {
   renderAttachments();
   $('#slash').hidden = true;
   $('#jump').hidden = true;
+  // Opened straight from a notification, the list was never loaded: what the
+  // Mac can do, and its accounts, come with it.
+  if (!state) api('/api/state').then((s) => { state = s; }).catch(() => {});
   if (!isWide() && history.state?.tab !== id) history.pushState({ tab: id }, '');
   show('chat');
   if (isWide()) renderHome();
@@ -903,6 +906,7 @@ function appendEntries(box, entries) {
 function renderChrome(data) {
   const tab = data.tab;
   $('#chatTitle').textContent = tab.title;
+  $('#restartBtn').hidden = !serverCan('restart');
   $('#chatSub').textContent = `${tab.folder} · ${tab.account}`;
   if (!$('#screen').hidden) $('#screenText').textContent = data.screen;
 
@@ -1052,8 +1056,13 @@ function recallFrom(up) {
 
 // The message as the Mac should receive it: the pasted texts and file paths
 // put back in place of their stand-ins, and the pictures as pictures.
+// Whether the app on the Mac takes this yet: the page is new as soon as it is
+// installed, the app only once it has been restarted.
+const serverCan = (feature) => (state?.features || []).includes(feature);
+
 function compose() {
   const text = input.value;
+  const pictures = serverCan('parts');
   const parts = [];
   const addText = (piece) => {
     if (!piece) return;
@@ -1065,7 +1074,7 @@ function compose() {
     const item = held.items[match[0]];
     if (!item) continue;
     addText(text.slice(at, match.index));
-    if (item.kind === 'image') parts.push({ image: item.path });
+    if (item.kind === 'image' && pictures) parts.push({ image: item.path });
     else if (item.kind === 'text') addText(item.text);
     else addText(item.path);
     at = match.index + match[0].length;
@@ -1077,7 +1086,7 @@ function compose() {
   if (end?.text !== undefined) end.text = end.text.replace(/\s+$/, '');
   const kept = parts.filter((part) => part.image || part.text);
   if (!kept.length) return null;
-  if (!kept.some((part) => part.image)) return { text: kept.map((part) => part.text).join('') };
+  if (!kept.some((part) => part.image)) return { text: kept.map((part) => part.text ?? '').join('') };
   return { parts: kept };
 }
 
