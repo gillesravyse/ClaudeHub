@@ -1150,22 +1150,33 @@ final class TerminalManager: NSObject, ObservableObject {
     }
 
     /// Types a message into a session and sends it, the way you would at the
-    /// keyboard. One with line breaks goes in as a paste, so each newline stays
-    /// a newline instead of sending what came before it.
+    /// keyboard: as a paste, so line breaks stay line breaks, then Return as a
+    /// keystroke of its own.
+    ///
+    /// While Claude is working the session reads its input late, and a Return
+    /// that lands in the same read as the text was lost: the message sat in
+    /// the prompt, unsent. So the prompt is looked at again afterwards, and
+    /// Return pressed again while the text is still there. A message sent
+    /// during a turn ends up in Claude Code's queue, as typed ones do.
     @discardableResult
     func submit(_ text: String, to tabID: String) -> Bool {
         guard let view = terminals[tabID], !deadTabs.contains(tabID) else { return false }
-        if text.contains("\n") {
-            Self.paste(text, into: view)
-        } else {
-            view.send(txt: text)
-        }
-        // Return as a keystroke of its own: in the same write, the prompt can
-        // take it as part of what was typed.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak view] in
+        Self.paste(text, into: view)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self, weak view] in
             view?.send(txt: "\r")
+            self?.confirmSubmitted(tabID, attemptsLeft: 3)
         }
         return true
+    }
+
+    private func confirmSubmitted(_ tabID: String, attemptsLeft: Int) {
+        guard attemptsLeft > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self, let view = self.terminals[tabID], !self.deadTabs.contains(tabID),
+                  Self.draft(of: view) != nil else { return }
+            view.send(txt: "\r")
+            self.confirmSubmitted(tabID, attemptsLeft: attemptsLeft - 1)
+        }
     }
 
     /// Sends keystrokes as they are: an arrow, Esc, the number of an option.

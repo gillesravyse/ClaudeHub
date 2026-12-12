@@ -5,6 +5,9 @@ import CoreImage.CIFilterBuiltins
 /// up notifications.
 struct RemoteAccessView: View {
     @ObservedObject private var remote = RemoteAccess.shared
+    @ObservedObject private var login = RemoteLogin.shared
+    @State private var confirmCode = ""
+    @State private var confirmFailed = false
     @State private var addresses: [RemoteAccess.Address] = []
     @State private var chosen: String?
     @State private var copied = false
@@ -39,6 +42,9 @@ struct RemoteAccessView: View {
                 pairing
                 Toggle("Keep this Mac awake while remote access is on", isOn: $remote.keepAwake)
                     .help("Stops idle sleep. Closing the lid still sleeps the Mac unless a display is connected.")
+                Divider()
+                twoStep
+                publicBridge
             }
 
             Divider()
@@ -102,6 +108,81 @@ struct RemoteAccessView: View {
             Text("This Mac is not on a network right now.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
+        }
+    }
+
+    /// The second lock: a code from an authenticator, asked once per device.
+    @ViewBuilder
+    private var twoStep: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Two-step login").font(.headline)
+            if let uri = login.pendingURI, let secret = login.pendingSecretText {
+                Text("Scan this with your authenticator (the iPhone's Passwords app works), "
+                     + "then enter the code it shows to confirm.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .top, spacing: 16) {
+                    if let code = Self.qrCode(for: uri) {
+                        Image(nsImage: code).interpolation(.none).resizable()
+                            .frame(width: 140, height: 140).padding(6)
+                            .background(Color.white).clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(secret).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                        HStack {
+                            TextField("123456", text: $confirmCode)
+                                .textFieldStyle(.roundedBorder).frame(width: 90)
+                                .onSubmit(confirm)
+                            Button("Confirm", action: confirm)
+                            Button("Cancel") { login.cancelSetup(); confirmCode = "" }
+                        }
+                        if confirmFailed {
+                            Text("That code does not match. Check the time on both devices.")
+                                .font(.callout).foregroundStyle(.red)
+                        }
+                    }
+                }
+            } else if login.isEnabled {
+                Text("On. Every device other than this Mac enters a code once, then stays signed in "
+                     + "for 30 days. \(login.sessionCount) signed in now.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button("Sign Out All Devices") { login.signOutEverywhere() }
+                    Button("Turn Off…") {
+                        let alert = NSAlert()
+                        alert.messageText = "Turn off two-step login?"
+                        alert.informativeText = "The pairing code alone will be enough again, and the public bridge shuts."
+                        alert.addButton(withTitle: "Turn Off")
+                        alert.addButton(withTitle: "Cancel")
+                        if alert.runModal() == .alertFirstButtonReturn { login.disable() }
+                    }
+                }
+            } else {
+                Text("Off. Turn it on before using the public bridge: it stays shut without it.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Set Up…") { confirmCode = ""; confirmFailed = false; login.beginSetup() }
+            }
+        }
+    }
+
+    private func confirm() {
+        confirmFailed = !login.confirmSetup(code: confirmCode)
+        if !confirmFailed { confirmCode = "" }
+    }
+
+    /// The public address the bridge on your own server answers on.
+    private var publicBridge: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Public bridge").font(.headline)
+            Text("If a server of yours passes an HTTPS address on to this Mac (with the header "
+                 + "X-ClaudeHub-Bridge: 1), enter it here. It then shows up first among the addresses.")
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            TextField("https://bridge.example.com", text: $remote.publicURL)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit(reload)
         }
     }
 

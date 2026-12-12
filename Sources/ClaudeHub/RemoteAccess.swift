@@ -17,7 +17,9 @@ import SystemConfiguration
 final class RemoteAccess: ObservableObject {
     static let shared = RemoteAccess()
 
-    let port: UInt16 = 7861
+    /// 7861; CLAUDEHUB_REMOTE_PORT moves it, for running a second build beside
+    /// the one in use.
+    let port: UInt16 = UInt16(ProcessInfo.processInfo.environment["CLAUDEHUB_REMOTE_PORT"] ?? "") ?? 7861
 
     @Published var enabled: Bool {
         didSet {
@@ -40,6 +42,11 @@ final class RemoteAccess: ObservableObject {
     @Published var ntfyTopic: String {
         didSet { defaults.set(ntfyTopic, forKey: Keys.ntfyTopic) }
     }
+    /// The public address the bridge serves this Mac on, e.g.
+    /// `https://bridge.example.com` — see `docs`-free summary in `RemoteAPI`.
+    @Published var publicURL: String {
+        didSet { defaults.set(publicURL, forKey: Keys.publicURL) }
+    }
     @Published private(set) var pairingCode: String
     @Published private(set) var listening = false
     @Published private(set) var problem: String?
@@ -55,6 +62,7 @@ final class RemoteAccess: ObservableObject {
     private var server: RemoteServer?
     private var awakeActivity: NSObjectProtocol?
     private var failures: [String: (count: Int, since: Date)] = [:]
+    private var loginFailures: [String: (count: Int, since: Date)] = [:]
     /// The tabs a device is looking at right now, so it is not also sent a
     /// notification about what it can see happen.
     private var viewedAt: [String: Date] = [:]
@@ -67,12 +75,14 @@ final class RemoteAccess: ObservableObject {
         static let keepAwake = "remoteAccessKeepAwake"
         static let ntfyTopic = "remoteAccessNtfyTopic"
         static let pairingCode = "remoteAccessPairingCode"
+        static let publicURL = "remoteAccessPublicURL"
     }
 
     private init() {
         enabled = defaults.bool(forKey: Keys.enabled)
         keepAwake = defaults.object(forKey: Keys.keepAwake) as? Bool ?? true
         ntfyTopic = defaults.string(forKey: Keys.ntfyTopic) ?? ""
+        publicURL = defaults.string(forKey: Keys.publicURL) ?? ""
         if let code = defaults.string(forKey: Keys.pairingCode), code.count >= 32 {
             pairingCode = code
         } else {
@@ -98,10 +108,13 @@ final class RemoteAccess: ObservableObject {
         defaults.set(pairingCode, forKey: Keys.pairingCode)
         failures = [:]
         RemotePush.shared.forgetAll()
+        RemoteLogin.shared.signOutEverywhere()
     }
 
+    /// A device link: opening it pairs the device and is where it starts
+    /// from when added to a Home Screen.
     func pairingURL(for address: Address) -> String {
-        "\(address.base)/#pair=\(pairingCode)"
+        "\(address.base)/p/\(pairingCode)"
     }
 
     var statusLine: String {
@@ -177,26 +190,111 @@ final class RemoteAccess: ObservableObject {
 
     // MARK: - Pairing
 
-    /// Nil when the request carries the pairing code; the refusal otherwise.
-    func authorize(_ request: HTTPRequest) -> HTTPResponse? {
+    /// Nil when the request may go on; the refusal otherwise.
+    ///
+    /// The pairing code comes as a header from the web app, or as the cookie
+    /// its device link set. From anywhere but this Mac itself, a signed-in
+    /// session is needed too once two-step login is on; `signingIn` is the
+    /// one request that may come without one.
+    ///
+    /// Behind the bridge everything a stranger gets is a bare 404, the same
+    /// as for a host that does not exist: no login page, nothing to probe.
+    func authorize(_ request: HTTPRequest, signingIn: Bool = false) -> HTTPResponse? {
         let now = Date()
-        if var record = failures[request.client] {
-            if now.timeIntervalSince(record.since) > 600 {
-                failures[request.client] = nil
-            } else if record.count >= 10 {
-                record.since = now
-                failures[request.client] = record
-                return .error("Too many wrong pairing codes. Try again in ten minutes.", status: 429)
-            }
+        let key = Self.clientKey(request)
+        let hidden = Self.isBridge(request)
+        if Self.isLocked(key, in: &failures, now: now) {
+            return hidden ? .notFound : .error("Too many wrong pairing codes. Try again in ten minutes.", status: 429)
         }
-        guard let given = request.headers["x-claudehub-code"], Self.same(given, pairingCode) else {
-            var record = failures[request.client] ?? (0, now)
-            record.count += 1
-            failures[request.client] = record
-            return .error("Not paired", status: 401)
+        guard let given = request.headers["x-claudehub-code"] ?? Self.cookie("ch_device", in: request),
+              Self.same(given, pairingCode) else {
+            Self.count(key, in: &failures, now: now)
+            return hidden ? .notFound : .error("Not paired", status: 401)
         }
-        failures[request.client] = nil
+        if hidden, !RemoteLogin.shared.isEnabled {
+            return .error("Two-step login is not set up on the Mac, so the public address stays shut.", status: 403)
+        }
+        if RemoteLogin.shared.isEnabled, !signingIn, !Self.isLocal(request),
+           !RemoteLogin.shared.isValid(session: request.headers["x-claudehub-session"]) {
+            return .error("Enter the code from your authenticator.", status: 401, extra: ["code": "login"])
+        }
         lastSeen = now
+        return nil
+    }
+
+    /// Whether the device link's code is right, for the page itself.
+    func isPaired(_ request: HTTPRequest, code: String?) -> Bool {
+        let key = Self.clientKey(request)
+        let now = Date()
+        guard !Self.isLocked(key, in: &failures, now: now) else { return false }
+        guard let code, Self.same(code, pairingCode) else {
+            Self.count(key, in: &failures, now: now)
+            return false
+        }
+        return true
+    }
+
+    /// Signs a paired device in with a code from the authenticator: a new
+    /// session, or nil. Five wrong codes lock that address out for ten minutes.
+    func signIn(_ request: HTTPRequest, code: String) -> String? {
+        let key = Self.clientKey(request)
+        let now = Date()
+        guard !Self.isLocked(key, in: &loginFailures, now: now, limit: 5) else { return nil }
+        guard let session = RemoteLogin.shared.signIn(code: code) else {
+            Self.count(key, in: &loginFailures, now: now)
+            return nil
+        }
+        loginFailures[key] = nil
+        return session
+    }
+
+    private static func isLocked(_ key: String, in table: inout [String: (count: Int, since: Date)],
+                                 now: Date, limit: Int = 10) -> Bool {
+        guard let record = table[key] else { return false }
+        if now.timeIntervalSince(record.since) > 600 {
+            table[key] = nil
+            return false
+        }
+        return record.count >= limit
+    }
+
+    private static func count(_ key: String, in table: inout [String: (count: Int, since: Date)], now: Date) {
+        var record = table[key] ?? (0, now)
+        record.count += 1
+        record.since = now
+        table[key] = record
+    }
+
+    /// Set by the bridge's proxy on every request it passes on, overwriting
+    /// whatever a client sent. It only ever makes things stricter.
+    static func isBridge(_ request: HTTPRequest) -> Bool {
+        request.headers["x-claudehub-bridge"] == "1"
+    }
+
+    /// Who is asking, for counting wrong codes. Behind the bridge every
+    /// request comes from the proxy, which passes the real address on.
+    static func clientKey(_ request: HTTPRequest) -> String {
+        if isBridge(request), let real = request.headers["x-real-ip"], !real.isEmpty {
+            return "bridge " + real
+        }
+        return request.client
+    }
+
+    /// This Mac itself, not something a proxy on it (Tailscale Serve) passed on.
+    static func isLocal(_ request: HTTPRequest) -> Bool {
+        let loopback = request.client == "127.0.0.1" || request.client == "::1"
+        let proxied = ["x-forwarded-for", "x-real-ip", "x-forwarded-host", "tailscale-user-login",
+                       "x-claudehub-bridge"].contains { request.headers[$0] != nil }
+        return loopback && !proxied
+    }
+
+    static func cookie(_ name: String, in request: HTTPRequest) -> String? {
+        guard let header = request.headers["cookie"] else { return nil }
+        for part in header.split(separator: ";") {
+            let pair = part.split(separator: "=", maxSplits: 1)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            if pair.count == 2, pair[0] == name { return pair[1] }
+        }
         return nil
     }
 
@@ -391,7 +489,14 @@ final class RemoteAccess: ObservableObject {
         let served = servedOverHTTPS().map {
             Address(host: $0, kind: "Tailscale HTTPS — anywhere, with notifications", base: "https://\($0)")
         }
-        return (served.map { [$0] } ?? []) + tailscale + local + otherVPNs
+        var publicAddress: [Address] = []
+        let configured = shared.publicURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if let url = URL(string: configured), url.scheme == "https", let host = url.host {
+            publicAddress.append(Address(host: host, kind: "Public bridge — anywhere, no VPN",
+                                         base: "https://\(host)"))
+        }
+        return publicAddress + (served.map { [$0] } ?? []) + tailscale + local + otherVPNs
     }
 
     /// The Tailscale command line, inside the app (App Store or standalone).
