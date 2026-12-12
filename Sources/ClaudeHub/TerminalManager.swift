@@ -1140,6 +1140,20 @@ final class TerminalManager: NSObject, ObservableObject {
         }
     }
 
+    /// Puts text in a session's prompt without sending it, once the prompt is
+    /// there: a session that is still starting would swallow it.
+    func typeWhenReady(_ text: String, into tabID: String, attemptsLeft: Int = 60) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, attemptsLeft > 0, let view = self.terminals[tabID], !self.deadTabs.contains(tabID)
+            else { return }
+            if Self.promptIsEmpty(Self.visibleText(of: view)) {
+                Self.paste(text, into: view)
+            } else {
+                self.typeWhenReady(text, into: tabID, attemptsLeft: attemptsLeft - 1)
+            }
+        }
+    }
+
     /// Sends keystrokes as they are: an arrow, Esc, the number of an option.
     @discardableResult
     func press(_ keys: String, in tabID: String) -> Bool {

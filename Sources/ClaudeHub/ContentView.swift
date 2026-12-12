@@ -9,6 +9,7 @@ struct ContentView: View {
     @EnvironmentObject var cursorUsage: CursorUsageStore
     @ObservedObject var terminalManager = TerminalManager.shared
     @ObservedObject var updates = UpdateChecker.shared
+    @Environment(\.openWindow) private var openWindow
     @Environment(\.colorScheme) private var colorScheme
     /// One chat, normally — the one in front of you. ⌘- and ⇧-click gather
     /// more, to delete together.
@@ -277,6 +278,8 @@ struct ContentView: View {
             cursorUsage.start()
             // Starts serving the phone, if remote access is on.
             RemoteAccess.shared.attach(store: store, tabs: tabs, accounts: accounts, usage: usage)
+            // Sunday morning's review of quiet conversations, if it is on.
+            WeeklyTidy.shared.attach(store: store, tabs: tabs)
         }
 
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -339,6 +342,9 @@ struct ContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .findInTab)) { _ in
             findShown = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .showWeeklyTidy)) { _ in
+            openWindow(id: "weekly-tidy")
         }
         .onReceive(NotificationCenter.default.publisher(for: .focusTab)) { note in
             guard let id = note.object as? String else { return }
