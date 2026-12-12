@@ -21,6 +21,8 @@
   --text: #2a2a2d; --strong: #000000;
   /* The list column is a second neutral layer; hover and selection are tints. */
   --side: #f6f6f8; --hover: rgba(0,0,0,.045); --selected: rgba(0,0,0,.075);
+  /* How wide the conversation and the composer run on a big screen. */
+  --col: 960px;
   color-scheme: light dark;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
 }
@@ -357,9 +359,9 @@ details.tools > summary.error { color: var(--red); }
 #placeholder { align-items: center; justify-content: center; color: var(--muted); }
 
 @media (min-width: 760px) {
-  #messages, .question, .keys, .composer { padding-left: max(14px, calc((100% - 760px) / 2)); padding-right: max(14px, calc((100% - 760px) / 2)); }
-  .status { padding-left: calc(max(14px, (100% - 760px) / 2) + 14px); padding-right: max(14px, calc((100% - 760px) / 2)); }
-  .question, .slash { margin-left: max(10px, calc((100% - 760px) / 2)); margin-right: max(10px, calc((100% - 760px) / 2)); padding: 12px; }
+  #messages, .question, .keys, .composer { padding-left: max(14px, calc((100% - var(--col)) / 2)); padding-right: max(14px, calc((100% - var(--col)) / 2)); }
+  .status { padding-left: calc(max(14px, (100% - var(--col)) / 2) + 14px); padding-right: max(14px, calc((100% - var(--col)) / 2)); }
+  .question, .slash { margin-left: max(10px, calc((100% - var(--col)) / 2)); margin-right: max(10px, calc((100% - var(--col)) / 2)); padding: 12px; }
   .slash { padding: 0; }
 }
 
@@ -433,7 +435,7 @@ body.wide .sheet .plain { display: none; }
 .sudo-allow { background: var(--accent); color: #fff; }
 .sudo-refuse { color: var(--muted); margin-left: auto; }
 .sudo-note { margin-top: 6px; font-size: 12px; color: var(--muted); }
-@media (min-width: 760px) { .sudo { margin-left: max(10px, calc((100% - 760px) / 2)); margin-right: max(10px, calc((100% - 760px) / 2)); } }
+@media (min-width: 760px) { .sudo { margin-left: max(10px, calc((100% - var(--col)) / 2)); margin-right: max(10px, calc((100% - var(--col)) / 2)); } }
 </style>
 </head>
 <body>
