@@ -1,0 +1,143 @@
+import SwiftUI
+import CoreImage.CIFilterBuiltins
+
+/// Claude → Remote Access…: turn it on, pair a phone with a QR code, and set
+/// up notifications.
+struct RemoteAccessView: View {
+    @ObservedObject private var remote = RemoteAccess.shared
+    @State private var addresses: [RemoteAccess.Address] = []
+    @State private var chosen: String?
+    @State private var copied = false
+    @State private var testSent = false
+
+    private var address: RemoteAccess.Address? {
+        addresses.first { $0.id == chosen } ?? addresses.first
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Toggle(isOn: $remote.enabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Allow remote access").font(.headline)
+                    Text("Read and answer your sessions from your phone or another computer. "
+                         + "They keep running on this Mac, on the accounts they run as here.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(.switch)
+
+            if remote.enabled {
+                Text(remote.statusLine)
+                    .font(.callout)
+                    .foregroundStyle(remote.problem == nil ? Color.secondary : Color.red)
+                pairing
+                Toggle("Keep this Mac awake while remote access is on", isOn: $remote.keepAwake)
+                    .help("Stops idle sleep. Closing the lid still sleeps the Mac unless a display is connected.")
+            }
+
+            Divider()
+            notifications
+        }
+        .padding(20)
+        .frame(width: 540)
+        .onAppear(perform: reload)
+        .onChange(of: remote.enabled) { _, _ in reload() }
+    }
+
+    @ViewBuilder
+    private var pairing: some View {
+        if let address {
+            let link = remote.pairingURL(host: address.host)
+            HStack(alignment: .top, spacing: 18) {
+                if let code = Self.qrCode(for: link) {
+                    Image(nsImage: code)
+                        .interpolation(.none)
+                        .resizable()
+                        .frame(width: 168, height: 168)
+                        .padding(8)
+                        .background(Color.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+                VStack(alignment: .leading, spacing: 10) {
+                    Picker("Address", selection: Binding(
+                        get: { address.id },
+                        set: { chosen = $0 })) {
+                        ForEach(addresses) { item in
+                            Text("\(item.host) — \(item.kind)").tag(item.id)
+                        }
+                    }
+                    .labelsHidden()
+                    Text("Scan the code with your phone's camera. On an iPhone, then choose "
+                         + "Share → Add to Home Screen, so it opens like an app.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !addresses.contains(where: { $0.kind.hasPrefix("Tailscale") }) {
+                        Text("Away from home, this only works with Tailscale on this Mac and the phone.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack {
+                        Button(copied ? "Copied" : "Copy Link") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(link, forType: .string)
+                            copied = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { copied = false }
+                        }
+                        Button("New Code") { remote.newPairingCode() }
+                            .help("Every device paired before has to scan the new code.")
+                    }
+                }
+            }
+        } else {
+            Text("This Mac is not on a network right now.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var notifications: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Notifications on your phone").font(.headline)
+            Text("Install the free ntfy app, subscribe to a topic only you know, and enter it here. "
+                 + "While you are away from this Mac, your phone hears when a session finishes "
+                 + "or needs an answer. Only the session's name is sent, through ntfy.sh — or "
+                 + "your own server, if you enter its full address.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                TextField("Topic, e.g. claudehub-7f3k9q2x", text: $remote.ntfyTopic)
+                    .textFieldStyle(.roundedBorder)
+                Button(testSent ? "Sent" : "Send Test") {
+                    remote.sendTestNotification()
+                    testSent = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { testSent = false }
+                }
+                .disabled(remote.ntfyTarget == nil)
+            }
+        }
+    }
+
+    private func reload() {
+        addresses = RemoteAccess.addresses()
+        if let chosen, addresses.contains(where: { $0.id == chosen }) { return }
+        chosen = addresses.first?.id
+    }
+
+    private static func qrCode(for text: String) -> NSImage? {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(text.utf8)
+        filter.correctionLevel = "M"
+        guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 8, y: 8)) else {
+            return nil
+        }
+        let representation = NSCIImageRep(ciImage: output)
+        let image = NSImage(size: representation.size)
+        image.addRepresentation(representation)
+        return image
+    }
+}

@@ -1,0 +1,720 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="ClaudeHub">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1e1e1e" media="(prefers-color-scheme: dark)">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<title>ClaudeHub</title>
+<style>
+:root {
+  --bg: #ffffff; --fg: #1d1d1f; --muted: #6e6e73; --line: #e3e3e8; --card: #f4f4f6; --raised: #ffffff;
+  --accent: #d9592a; --green: #28a745; --orange: #f08c00; --blue: #0a84ff; --grey: #aeaeb2; --red: #e5484d;
+  --code-bg: #f2f2f4; --bubble: #ececf0;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1e1e1e; --fg: #ececec; --muted: #9a9aa0; --line: #343437; --card: #262628; --raised: #2c2c2e;
+    --code-bg: #141414; --bubble: #333336; --grey: #6c6c70;
+  }
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); }
+body {
+  font: 16px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  height: 100dvh; overflow: hidden;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+}
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+section { display: flex; flex-direction: column; height: 100%; }
+section[hidden], [hidden] { display: none !important; }
+
+header {
+  display: flex; align-items: center; gap: 10px; padding: 10px 14px; min-height: 54px;
+  border-bottom: 1px solid var(--line); flex: none;
+}
+.titles { flex: 1; min-width: 0; }
+h1 { font-size: 17px; font-weight: 600; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sub { font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.back { font-size: 30px; line-height: 1; padding: 0 8px 4px 0; color: var(--accent); }
+.icon { width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center; color: var(--muted); font-size: 22px; flex: none; }
+.icon.on { background: var(--card); color: var(--fg); }
+.chip {
+  font-size: 13px; padding: 6px 10px; border-radius: 999px; background: var(--card); color: var(--fg);
+  max-width: 55vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.scroll { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+
+#offline {
+  position: fixed; top: calc(env(safe-area-inset-top) + 6px); left: 50%; transform: translateX(-50%);
+  background: var(--red); color: #fff; font-size: 13px; padding: 6px 12px; border-radius: 999px; z-index: 20;
+}
+#toast {
+  position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 90px); transform: translateX(-50%);
+  background: var(--fg); color: var(--bg); font-size: 14px; padding: 9px 14px; border-radius: 12px;
+  max-width: 88vw; z-index: 30; box-shadow: 0 6px 24px rgba(0,0,0,.2);
+}
+
+/* Lists */
+.group { padding: 16px 14px 4px; font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+.row {
+  display: flex; align-items: center; gap: 12px; width: 100%; text-align: left;
+  padding: 12px 14px; border-bottom: 1px solid var(--line); min-height: 58px;
+}
+.row:active { background: var(--card); }
+.grow { flex: 1; min-width: 0; }
+.row .title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.meta { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.meta .warn { color: var(--red); }
+.chev { color: var(--grey); font-size: 18px; transition: transform .15s; }
+.open > .chev { transform: rotate(90deg); }
+.sessions { background: var(--card); }
+.sessions .row { padding-left: 30px; min-height: 50px; }
+.sessions .row.new { color: var(--accent); font-weight: 500; }
+.badge { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: var(--raised); color: var(--muted); border: 1px solid var(--line); }
+.empty { padding: 26px 20px; color: var(--muted); text-align: center; font-size: 15px; }
+
+.dot { width: 10px; height: 10px; border-radius: 50%; background: var(--c); flex: none; position: relative; }
+.dot.ring { box-shadow: 0 0 0 4px color-mix(in srgb, var(--c) 28%, transparent); }
+.dot.pulse { animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .25; } }
+
+/* Conversation */
+#messages { padding: 12px 14px 18px; }
+.msg { margin: 10px 0; }
+.msg.user { display: flex; justify-content: flex-end; }
+.bubble {
+  background: var(--bubble); padding: 9px 13px; border-radius: 18px 18px 4px 18px; max-width: 86%;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.msg.assistant { overflow-wrap: anywhere; }
+.msg.assistant p { margin: 0 0 .6em; }
+.msg.assistant h4 { margin: .8em 0 .3em; font-size: 16px; }
+.msg.assistant ul, .msg.assistant ol { margin: 0 0 .6em; padding-left: 1.3em; }
+.msg.assistant li { margin: .15em 0; }
+.msg.assistant a { color: var(--blue); }
+code { font-family: var(--mono); font-size: .88em; background: var(--code-bg); padding: .1em .35em; border-radius: 5px; }
+pre {
+  font-family: var(--mono); font-size: 12.5px; line-height: 1.4; background: var(--code-bg);
+  padding: 10px 12px; border-radius: 10px; overflow-x: auto; margin: 0 0 .7em;
+}
+pre code { background: none; padding: 0; font-size: inherit; }
+.tools { margin: 8px 0; border-left: 2px solid var(--line); padding-left: 10px; }
+.tool { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.6; }
+.tool b { color: var(--fg); font-weight: 500; }
+.tool.error, .tool.error b { color: var(--red); }
+.note { text-align: center; font-size: 12.5px; color: var(--muted); margin: 12px 0; }
+.screen-inline { font-size: 11px; white-space: pre; }
+
+.question {
+  margin: 0 10px 8px; padding: 12px; border-radius: 14px; background: var(--card);
+  border: 1px solid color-mix(in srgb, var(--blue) 45%, var(--line)); flex: none; max-height: 52vh; overflow-y: auto;
+}
+.question h3 { margin: 0 0 8px; font-size: 14px; color: var(--blue); }
+.question pre { font-size: 11px; max-height: 26vh; overflow: auto; }
+.options { display: flex; flex-direction: column; gap: 6px; }
+.option {
+  text-align: left; padding: 10px 12px; border-radius: 10px; background: var(--raised);
+  border: 1px solid var(--line); font-size: 15px;
+}
+.option b { color: var(--muted); margin-right: 6px; }
+.option.cancel { color: var(--muted); }
+
+.status { display: flex; align-items: center; gap: 8px; padding: 6px 16px; font-size: 13px; color: var(--muted); flex: none; min-height: 30px; }
+.status .grow { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.status .warn { color: var(--red); }
+.status button.start { color: var(--accent); font-weight: 600; }
+
+.keys { display: flex; gap: 6px; padding: 4px 10px 6px; overflow-x: auto; flex: none; scrollbar-width: none; }
+.keys::-webkit-scrollbar { display: none; }
+.keys button {
+  flex: none; min-width: 46px; height: 38px; padding: 0 10px; border-radius: 9px; background: var(--card);
+  border: 1px solid var(--line); font-size: 14px;
+}
+.composer {
+  display: flex; align-items: flex-end; gap: 8px; padding: 8px 10px calc(env(safe-area-inset-bottom) + 8px);
+  border-top: 1px solid var(--line); flex: none; background: var(--bg);
+}
+textarea {
+  flex: 1; resize: none; font: inherit; font-size: 16px; color: var(--fg); background: var(--card);
+  border: 1px solid var(--line); border-radius: 20px; padding: 8px 14px; max-height: 40vh; min-height: 38px; outline: none;
+}
+textarea:focus { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
+.send {
+  width: 38px; height: 38px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 20px; font-weight: 700; flex: none;
+}
+.send:disabled { opacity: .4; }
+
+.overlay { position: fixed; inset: 0; background: var(--bg); z-index: 10; display: flex; flex-direction: column;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.overlay pre { flex: 1; margin: 0; border-radius: 0; font-size: 11px; white-space: pre; }
+
+.sheet { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 15; display: flex; align-items: flex-end; }
+.sheet-card {
+  width: 100%; max-height: 85vh; overflow-y: auto; background: var(--bg); border-radius: 16px 16px 0 0;
+  padding: 16px 16px calc(env(safe-area-inset-bottom) + 16px);
+}
+.sheet-card h2 { margin: 0 0 4px; font-size: 18px; }
+.account { display: block; width: 100%; text-align: left; padding: 12px; border-radius: 12px; border: 1px solid var(--line); margin-top: 8px; }
+.account.active { border-color: var(--accent); }
+.account .name { font-weight: 500; display: flex; justify-content: space-between; gap: 8px; }
+.bars { display: grid; grid-template-columns: 44px 1fr 40px; gap: 4px 8px; align-items: center; margin-top: 8px; font-size: 12px; color: var(--muted); }
+.bar { height: 6px; border-radius: 3px; background: var(--card); overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--green); }
+.bar i.l1 { background: var(--orange); } .bar i.l2 { background: var(--red); }
+.plain { display: block; width: 100%; margin-top: 14px; padding: 12px; border-radius: 12px; background: var(--card); font-weight: 500; }
+
+.pair { margin: auto; padding: 30px; text-align: center; max-width: 420px; }
+.pair .logo { font-size: 44px; color: var(--accent); }
+.pair p { color: var(--muted); }
+
+@media (min-width: 760px) {
+  #messages, .question, .status, .keys, .composer { padding-left: max(14px, calc((100vw - 760px) / 2)); padding-right: max(14px, calc((100vw - 760px) / 2)); }
+  .question { margin-left: max(10px, calc((100vw - 760px) / 2)); margin-right: max(10px, calc((100vw - 760px) / 2)); padding: 12px; }
+}
+</style>
+</head>
+<body>
+<div id="offline" hidden>Can't reach ClaudeHub on the Mac</div>
+<div id="toast" hidden></div>
+
+<section id="pair" hidden>
+  <div class="pair">
+    <div class="logo">&#9680;</div>
+    <h1>Pair with ClaudeHub</h1>
+    <p>On your Mac, open ClaudeHub, choose Claude &rarr; Remote Access&hellip;, turn it on, and scan the code with this phone's camera.</p>
+  </div>
+</section>
+
+<section id="home" hidden>
+  <header>
+    <div class="titles"><h1>ClaudeHub</h1><div class="sub" id="mac"></div></div>
+    <button class="chip" id="accountChip">Account</button>
+  </header>
+  <main class="scroll" id="homeList"></main>
+</section>
+
+<section id="chat" hidden>
+  <header>
+    <button class="back" id="back" aria-label="Back">&lsaquo;</button>
+    <div class="titles"><h1 id="chatTitle"></h1><div class="sub" id="chatSub"></div></div>
+    <button class="icon" id="screenBtn" aria-label="Show the terminal" title="Terminal">&#9636;</button>
+  </header>
+  <main class="scroll" id="messages"></main>
+  <div class="question" id="question" hidden></div>
+  <div class="status" id="status"></div>
+  <div class="keys" id="keys" hidden>
+    <button data-key="esc">Esc</button>
+    <button data-key="up">&uarr;</button>
+    <button data-key="down">&darr;</button>
+    <button data-key="left">&larr;</button>
+    <button data-key="right">&rarr;</button>
+    <button data-key="enter">&#9166;</button>
+    <button data-key="tab">Tab</button>
+    <button data-key="shift-tab">&#8679;Tab</button>
+  </div>
+  <form class="composer" id="composer">
+    <button type="button" class="icon" id="keysBtn" aria-label="Keys" title="Keys">&#9000;</button>
+    <textarea id="input" rows="1" placeholder="Message Claude" autocomplete="off" autocapitalize="sentences"></textarea>
+    <button class="send" id="sendBtn" aria-label="Send">&uarr;</button>
+  </form>
+</section>
+
+<div class="overlay" id="screen" hidden>
+  <header>
+    <div class="titles"><h1>Terminal</h1><div class="sub">What the Mac shows, read-only</div></div>
+    <button class="chip" id="screenClose">Done</button>
+  </header>
+  <pre id="screenText"></pre>
+</div>
+
+<div class="sheet" id="sheet" hidden>
+  <div class="sheet-card">
+    <h2>Account</h2>
+    <div class="meta" style="white-space: normal">Picking one moves every open conversation to it. Busy ones move once they are done.</div>
+    <div id="accountList"></div>
+    <button class="plain" id="sheetClose">Close</button>
+  </div>
+</div>
+
+<script>
+'use strict';
+const $ = (selector, root = document) => root.querySelector(selector);
+const esc = (value) => String(value ?? '').replace(/[&<>"']/g,
+  (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// The pairing code arrives in the address the QR code opens, and stays there:
+// a home-screen app on iOS starts from that address with storage of its own.
+let code = null;
+{
+  const match = location.hash.match(/pair=([A-Za-z0-9_-]+)/);
+  if (match) { code = match[1]; localStorage.setItem('claudehub-code', code); }
+  else code = localStorage.getItem('claudehub-code');
+}
+
+const ACTIVITY = {
+  needsInput: { label: 'Needs you', color: 'var(--blue)', pulse: true },
+  finished: { label: 'Finished', color: 'var(--blue)', ring: true },
+  busy: { label: 'Working', color: 'var(--orange)', pulse: true },
+  background: { label: 'Agents still working', color: 'var(--orange)', pulse: true },
+  idle: { label: 'Waiting for you', color: 'var(--green)' },
+  stopped: { label: 'Not running', color: 'var(--grey)' },
+  dead: { label: 'Session ended', color: 'var(--grey)' },
+};
+
+const dot = (activity) => {
+  const a = ACTIVITY[activity] || ACTIVITY.stopped;
+  return `<span class="dot${a.pulse ? ' pulse' : ''}${a.ring ? ' ring' : ''}" style="--c:${a.color}"></span>`;
+};
+
+function ago(seconds) {
+  if (!seconds) return '';
+  const s = Date.now() / 1000 - seconds;
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} hr ago`;
+  return `${Math.floor(s / 86400)} d ago`;
+}
+
+let toastTimer = null;
+function toast(text) {
+  const el = $('#toast');
+  el.textContent = text;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 3200);
+}
+
+async function api(path, body) {
+  const init = { headers: { 'X-ClaudeHub-Code': code || '' }, cache: 'no-store' };
+  if (body !== undefined) {
+    init.method = 'POST';
+    init.headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(body);
+  }
+  let response;
+  try { response = await fetch(path, init); } catch (error) { $('#offline').hidden = false; throw error; }
+  $('#offline').hidden = true;
+  const data = await response.json().catch(() => ({}));
+  if (response.status === 401) { show('pair'); }
+  if (!response.ok) {
+    const error = new Error(data.error || `Error ${response.status}`);
+    error.status = response.status;
+    error.data = data;
+    throw error;
+  }
+  return data;
+}
+
+// ---------- Views and the clock that keeps them current
+
+let view = 'home';
+let state = null;
+let projects = null;
+let projectsAt = 0;
+const expanded = new Set(JSON.parse(localStorage.getItem('claudehub-expanded') || '[]'));
+let chat = null;       // { id, next, first }
+let timer = null;
+
+function show(name) {
+  view = name;
+  for (const id of ['pair', 'home', 'chat']) $('#' + id).hidden = id !== name;
+}
+
+async function tick() {
+  clearTimeout(timer);
+  if (document.hidden || view === 'pair') return;
+  try {
+    if (view === 'chat') await pollChat(); else await loadHome();
+  } catch (error) { /* shown by api() */ }
+  timer = setTimeout(tick, view === 'chat' ? 1200 : 3000);
+}
+
+document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
+
+// ---------- Home
+
+async function loadHome(forceProjects = false) {
+  const wantProjects = forceProjects || !projects || Date.now() - projectsAt > 30000;
+  const [s, p] = await Promise.all([api('/api/state'), wantProjects ? api('/api/projects') : null]);
+  state = s;
+  if (p) { projects = p; projectsAt = Date.now(); }
+  if (view === 'home') renderHome();
+}
+
+function accountShort(entry) {
+  return entry ? entry.label.split('@')[0] : 'Account';
+}
+
+// "You've hit your session limit · resets 5:20pm" → "At its limit until 5:20pm"
+function limitShort(notice) {
+  const reset = notice.match(/resets\s+(\S+)/i);
+  return reset ? `At its limit until ${reset[1]}` : 'At its limit';
+}
+
+function percent(window) { return window && window.percent != null ? `${window.percent}%` : '–'; }
+
+function renderHome() {
+  $('#mac').textContent = state.mac ? `on ${state.mac}` : '';
+  const active = state.accounts.find((a) => a.active);
+  $('#accountChip').textContent = `${accountShort(active)} · ${percent(active?.session)} · ${percent(active?.week)}`;
+
+  let html = '<div class="group">Open on the Mac</div>';
+  if (!state.tabs.length) {
+    html += '<div class="empty">Nothing is open. Start a session in one of your projects below.</div>';
+  }
+  for (const tab of state.tabs) {
+    const a = ACTIVITY[tab.activity] || ACTIVITY.stopped;
+    // Out of quota says more than "waiting for you": it will not answer.
+    let status = esc(a.label);
+    if (tab.limit) status = `<span class="warn">${esc(limitShort(tab.limit))}</span>`;
+    else if (tab.activity === 'finished' && tab.finishedAt) status = esc(`Finished ${ago(tab.finishedAt)}`);
+    html += `<button class="row" data-tab="${esc(tab.id)}">${dot(tab.activity)}
+      <div class="grow"><div class="title">${esc(tab.title)}</div>
+      <div class="meta">${status} · ${esc(tab.folder)} · ${esc(tab.account)}</div></div>
+      <span class="chev">&rsaquo;</span></button>`;
+  }
+
+  html += '<div class="group">Projects</div>';
+  for (const project of projects || []) {
+    const open = expanded.has(project.path);
+    html += `<button class="row${open ? ' open' : ''}" data-project="${esc(project.path)}">
+      <div class="grow"><div class="title">${esc(project.name)}</div>
+      <div class="meta">${esc(ago(project.last))}</div></div><span class="chev">&rsaquo;</span></button>`;
+    if (!open) continue;
+    html += `<div class="sessions"><button class="row new" data-new="${esc(project.path)}">+ New session</button>`;
+    for (const session of project.sessions) {
+      html += `<button class="row" data-session="${esc(session.id)}">
+        <div class="grow"><div class="title">${esc(session.title)}</div>
+        <div class="meta">${esc(ago(session.last))}${session.cursor ? ' · Cursor' : ''}</div></div>
+        ${session.open ? '<span class="badge">open</span>' : ''}</button>`;
+    }
+    html += '</div>';
+  }
+  const list = $('#homeList');
+  const scroll = list.scrollTop;
+  list.innerHTML = html;
+  list.scrollTop = scroll;
+}
+
+$('#homeList').addEventListener('click', async (event) => {
+  const row = event.target.closest('button');
+  if (!row) return;
+  if (row.dataset.tab) return openChat(row.dataset.tab);
+  if (row.dataset.project) {
+    const path = row.dataset.project;
+    if (expanded.has(path)) expanded.delete(path); else expanded.add(path);
+    localStorage.setItem('claudehub-expanded', JSON.stringify([...expanded]));
+    return renderHome();
+  }
+  try {
+    if (row.dataset.session) {
+      const { id } = await api('/api/open', { session: row.dataset.session });
+      return openChat(id);
+    }
+    if (row.dataset.new) {
+      const { id } = await api('/api/new', { cwd: row.dataset.new });
+      projectsAt = 0;
+      return openChat(id);
+    }
+  } catch (error) { if (error.status !== 401) toast(error.message); }
+});
+
+// ---------- Accounts
+
+function renderAccounts() {
+  const bar = (label, window) => {
+    const p = window?.percent;
+    const level = p >= 85 ? 'l2' : p >= 60 ? 'l1' : '';
+    return `<span>${label}</span><div class="bar"><i class="${level}" style="width:${p ?? 0}%"></i></div><span>${percent(window)}</span>`;
+  };
+  $('#accountList').innerHTML = state.accounts.map((account, index) => `
+    <button class="account${account.active ? ' active' : ''}" data-index="${index}">
+      <div class="name"><span>${esc(account.label)}</span>${account.active ? '<span class="badge">in use</span>' : ''}</div>
+      ${account.problem ? `<div class="meta" style="color:var(--red);white-space:normal">${esc(account.problem)}</div>` : ''}
+      <div class="bars">${bar('5h', account.session)}${bar('Week', account.week)}</div>
+    </button>`).join('');
+}
+
+$('#accountChip').addEventListener('click', () => {
+  if (!state) return;
+  renderAccounts();
+  $('#sheet').hidden = false;
+});
+$('#sheetClose').addEventListener('click', () => { $('#sheet').hidden = true; });
+$('#sheet').addEventListener('click', (event) => { if (event.target.id === 'sheet') $('#sheet').hidden = true; });
+$('#accountList').addEventListener('click', async (event) => {
+  const row = event.target.closest('.account');
+  if (!row) return;
+  const account = state.accounts[Number(row.dataset.index)];
+  if (!account || account.active) return;
+  if (!confirm(`Move every open conversation to ${account.label}?`)) return;
+  try {
+    state = await api('/api/account', { profile: account.name });
+    renderAccounts();
+    renderHome();
+    toast(`Sessions now run as ${account.label}`);
+  } catch (error) { if (error.status !== 401) toast(error.message); }
+});
+
+// ---------- One conversation
+
+function openChat(id) {
+  chat = { id, next: -1, first: true };
+  $('#messages').innerHTML = '';
+  $('#chatTitle').textContent = '';
+  $('#chatSub').textContent = '';
+  $('#question').hidden = true;
+  const input = $('#input');
+  input.value = localStorage.getItem('claudehub-draft:' + id) || '';
+  autosize();
+  if (history.state?.tab !== id) history.pushState({ tab: id }, '');
+  show('chat');
+  tick();
+}
+
+function leaveChat() {
+  chat = null;
+  $('#screen').hidden = true;
+  show('home');
+  tick();
+}
+
+$('#back').addEventListener('click', () => { if (history.state?.tab) history.back(); else leaveChat(); });
+window.addEventListener('popstate', (event) => {
+  if (event.state?.tab) openChat(event.state.tab); else leaveChat();
+});
+
+async function pollChat() {
+  if (!chat) return;
+  const id = chat.id;
+  let data;
+  try {
+    data = await api(`/api/tab?id=${encodeURIComponent(id)}&from=${chat.next}`);
+  } catch (error) {
+    if (error.status === 404 && chat?.id === id) { toast(error.message); history.back(); }
+    return;
+  }
+  if (!chat || chat.id !== id) return;
+  const box = $('#messages');
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 150;
+  if (data.tab.cursor) {
+    // A Cursor chat has no transcript to read: its screen is the conversation.
+    box.innerHTML = `<pre class="screen-inline">${esc(data.screen)}</pre>`;
+  } else {
+    if (chat.next < 0 || data.reset) box.innerHTML = '';
+    appendEntries(box, data.entries || []);
+    chat.next = data.next;
+  }
+  renderChrome(data);
+  if (chat.first || nearBottom) box.scrollTop = box.scrollHeight;
+  chat.first = false;
+}
+
+function appendEntries(box, entries) {
+  for (const entry of entries) {
+    if (entry.role === 'tool') {
+      let group = box.lastElementChild;
+      if (!group || !group.classList.contains('tools')) {
+        group = document.createElement('div');
+        group.className = 'tools';
+        box.appendChild(group);
+      }
+      group.insertAdjacentHTML('beforeend',
+        `<div class="tool${entry.error ? ' error' : ''}"><b>${esc(entry.tool)}</b> ${esc(entry.text)}</div>`);
+      continue;
+    }
+    let html = '';
+    if (entry.role === 'user') html = `<div class="msg user"><div class="bubble">${esc(entry.text)}</div></div>`;
+    else if (entry.role === 'assistant') html = `<div class="msg assistant">${markdown(entry.text)}</div>`;
+    else html = `<div class="note">${esc(entry.text)}</div>`;
+    box.insertAdjacentHTML('beforeend', html);
+  }
+  // Keep the page light on a long session.
+  while (box.childElementCount > 400) box.firstElementChild.remove();
+}
+
+function renderChrome(data) {
+  const tab = data.tab;
+  $('#chatTitle').textContent = tab.title;
+  $('#chatSub').textContent = `${tab.folder} · ${tab.account}`;
+  if (!$('#screen').hidden) $('#screenText').textContent = data.screen;
+
+  const a = ACTIVITY[tab.activity] || ACTIVITY.stopped;
+  let text = esc(a.label);
+  if (tab.limit) text = `<span class="warn">${esc(tab.limit)}</span>`;
+  else if (tab.movingTo) text += ` · moves to ${esc(tab.movingTo)} when done`;
+  const canStart = tab.activity === 'stopped' || tab.activity === 'dead';
+  $('#status').innerHTML = `${dot(tab.activity)}<div class="grow">${text}</div>`
+    + (canStart ? `<button class="start" id="startBtn">${tab.activity === 'dead' ? 'Restart' : 'Start'}</button>` : '');
+  $('#sendBtn').disabled = canStart;
+
+  const question = $('#question');
+  if (tab.activity === 'needsInput') {
+    let lines = data.screen.split('\n');
+    // The choices get buttons of their own; above them is the question.
+    if (data.options?.length) {
+      const first = lines.findLastIndex((line) => /^[\s│]*(?:[❯›>]\s*)?1[.)]\s/.test(line));
+      if (first > 0) lines = lines.slice(0, first);
+    }
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    const tail = lines.slice(-16).join('\n');
+    const options = (data.options || []).map((option) =>
+      `<button class="option" data-key="${esc(option.key)}"><b>${esc(option.key)}</b>${esc(option.label)}</button>`).join('');
+    const html = `<h3>Claude is asking</h3><pre>${esc(tail)}</pre><div class="options">${options}
+      <button class="option cancel" data-key="esc">Esc · cancel</button></div>`;
+    if (question.dataset.html !== html) { question.innerHTML = html; question.dataset.html = html; }
+    question.hidden = false;
+  } else {
+    question.hidden = true;
+    question.dataset.html = '';
+  }
+}
+
+$('#status').addEventListener('click', async (event) => {
+  if (event.target.id !== 'startBtn' || !chat) return;
+  try { await api('/api/start', { id: chat.id }); toast('Starting…'); } catch (error) { toast(error.message); }
+});
+
+async function press(key) {
+  if (!chat) return;
+  try {
+    await api('/api/key', { id: chat.id, key });
+    setTimeout(tick, 250);
+  } catch (error) { if (error.status !== 401) toast(error.message); }
+}
+
+$('#question').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-key]');
+  if (button) press(button.dataset.key);
+});
+$('#keys').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-key]');
+  if (button) press(button.dataset.key);
+});
+$('#keysBtn').addEventListener('click', () => {
+  const keys = $('#keys');
+  keys.hidden = !keys.hidden;
+  $('#keysBtn').classList.toggle('on', !keys.hidden);
+});
+
+$('#screenBtn').addEventListener('click', () => { $('#screen').hidden = false; tick(); });
+$('#screenClose').addEventListener('click', () => { $('#screen').hidden = true; });
+
+// ---------- Sending
+
+const input = $('#input');
+function autosize() {
+  input.style.height = 'auto';
+  input.style.height = Math.min(input.scrollHeight + 2, window.innerHeight * 0.4) + 'px';
+}
+input.addEventListener('input', () => {
+  autosize();
+  if (chat) localStorage.setItem('claudehub-draft:' + chat.id, input.value);
+});
+// With a real keyboard (the Air), Return sends and Shift-Return is a new line;
+// on a phone, Return is a new line and the button sends.
+const fineKeyboard = matchMedia('(pointer: fine)').matches;
+input.addEventListener('keydown', (event) => {
+  if (fineKeyboard && event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    send();
+  }
+});
+$('#composer').addEventListener('submit', (event) => { event.preventDefault(); send(); });
+
+async function send(force = false) {
+  const text = input.value;
+  if (!text.trim() || !chat) return;
+  const button = $('#sendBtn');
+  button.disabled = true;
+  try {
+    await api('/api/send', { id: chat.id, text, force });
+    input.value = '';
+    autosize();
+    localStorage.removeItem('claudehub-draft:' + chat.id);
+    setTimeout(tick, 400);
+  } catch (error) {
+    if (error.data?.code === 'draft') {
+      if (confirm(`On the Mac, this session's prompt already holds:\n\n"${error.data.draft}"\n\nYour message would go after it. Send anyway?`)) {
+        button.disabled = false;
+        return send(true);
+      }
+    } else if (error.data?.code === 'question') {
+      toast('Claude is asking something. Answer that first.');
+    } else if (error.status !== 401) {
+      toast(error.message);
+    }
+  } finally {
+    button.disabled = false;
+  }
+}
+
+// ---------- A little Markdown: code blocks, lists, headings, bold, code, links
+
+function markdown(source) {
+  const out = [];
+  String(source).split('```').forEach((part, index) => {
+    if (index % 2) {
+      const body = part.replace(/^[\w+.-]*\n/, '').replace(/\n$/, '');
+      out.push(`<pre><code>${esc(body)}</code></pre>`);
+      return;
+    }
+    for (const block of part.split(/\n{2,}/)) {
+      if (!block.trim()) continue;
+      const lines = block.split('\n').filter((line) => line.trim());
+      if (lines.every((line) => line.trim().startsWith('|'))) {
+        out.push(`<pre>${esc(lines.join('\n'))}</pre>`);
+        continue;
+      }
+      let list = null;
+      let paragraph = [];
+      const flush = () => {
+        if (paragraph.length) out.push(`<p>${paragraph.map(inline).join('<br>')}</p>`);
+        paragraph = [];
+        if (list) out.push(`<${list.tag}>${list.items.map((item) => `<li>${inline(item)}</li>`).join('')}</${list.tag}>`);
+        list = null;
+      };
+      for (const line of lines) {
+        const heading = line.match(/^#{1,6}\s+(.*)/);
+        const item = line.match(/^\s*(?:[-*•]|(\d+)[.)])\s+(.*)/);
+        if (heading) { flush(); out.push(`<h4>${inline(heading[1])}</h4>`); }
+        else if (item) {
+          const tag = item[1] ? 'ol' : 'ul';
+          if (paragraph.length || (list && list.tag !== tag)) flush();
+          if (!list) list = { tag, items: [] };
+          list.items.push(item[2]);
+        } else if (list && /^\s{2,}/.test(line)) {
+          list.items[list.items.length - 1] += ' ' + line.trim();
+        } else {
+          if (list) flush();
+          paragraph.push(line);
+        }
+      }
+      flush();
+    }
+  });
+  return out.join('');
+}
+
+function inline(text) {
+  return esc(text)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+}
+
+// ---------- Start
+
+if (!code) show('pair');
+else { show('home'); history.replaceState(null, ''); tick(); }
+</script>
+</body>
+</html>

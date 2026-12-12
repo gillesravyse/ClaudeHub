@@ -858,9 +858,13 @@ final class TerminalManager: NSObject, ObservableObject {
                 let worked = busySince[id].map { Date().timeIntervalSince($0) } ?? 0
                 busySince[id] = nil
                 if !NSApp.isActive { announce(id, after: worked) }
+                RemoteAccess.shared.sessionFinished(id, title: tabTitles[id], after: worked)
                 // The agent names a chat once it has answered, and only then
                 // does the chat count as one in its own files.
                 if cursor { NotificationCenter.default.post(name: .cursorChatsChanged, object: nil) }
+            }
+            if state == .needsInput, let before = activity[id], before != .needsInput {
+                RemoteAccess.shared.sessionNeedsInput(id, title: tabTitles[id])
             }
             next[id] = state
 
@@ -1124,6 +1128,46 @@ final class TerminalManager: NSObject, ObservableObject {
     /// and nothing scrolled away.
     func isOnAlternateScreen(_ tabID: String) -> Bool {
         terminals[tabID]?.getTerminal().isCurrentBufferAlternate ?? false
+    }
+
+    // MARK: - Remote access
+
+    /// The rows on screen, for a device elsewhere — see `RemoteAccess`. Nil
+    /// while the tab has no terminal.
+    func screenText(of tabID: String) -> String? {
+        terminals[tabID].map(Self.visibleText(of:))
+    }
+
+    /// What is typed into the tab's prompt and not sent yet.
+    func draft(in tabID: String) -> String? {
+        terminals[tabID].flatMap(Self.draft(of:))
+    }
+
+    /// Types a message into a session and sends it, the way you would at the
+    /// keyboard. One with line breaks goes in as a paste, so each newline stays
+    /// a newline instead of sending what came before it.
+    @discardableResult
+    func submit(_ text: String, to tabID: String) -> Bool {
+        guard let view = terminals[tabID], !deadTabs.contains(tabID) else { return false }
+        if text.contains("\n") {
+            Self.paste(text, into: view)
+        } else {
+            view.send(txt: text)
+        }
+        // Return as a keystroke of its own: in the same write, the prompt can
+        // take it as part of what was typed.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak view] in
+            view?.send(txt: "\r")
+        }
+        return true
+    }
+
+    /// Sends keystrokes as they are: an arrow, Esc, the number of an option.
+    @discardableResult
+    func press(_ keys: String, in tabID: String) -> Bool {
+        guard let view = terminals[tabID], !deadTabs.contains(tabID) else { return false }
+        view.send(txt: keys)
+        return true
     }
 
     // MARK: - Slash commands

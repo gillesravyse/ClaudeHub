@@ -1,0 +1,201 @@
+import Foundation
+
+/// A conversation as a phone shows it: what you said, what Claude said, and a
+/// line per tool it ran — read from the transcript Claude Code writes, a piece
+/// at a time.
+///
+/// The terminal is the wrong thing to read for this. It is as wide as the
+/// Mac's window, redraws itself constantly, and only holds what fits on
+/// screen; the transcript holds every message, once, in order.
+enum RemoteTranscript {
+    struct Chunk {
+        var entries: [[String: Any]]
+        /// Where the next read starts: the byte after the last whole line.
+        var next: Int
+        /// The file is shorter than where the client was: start over.
+        var reset: Bool
+    }
+
+    /// How much of the end a first look reads. Tool output makes up most of a
+    /// transcript, so this is still a good stretch of conversation.
+    private static let tailBytes = 1_500_000
+    private static let maxChunk = 2_000_000
+
+    /// Everything after byte `requested`, or the tail when `requested` is
+    /// negative (a first look) or past the end (the file was replaced).
+    static func read(_ url: URL, from requested: Int) -> Chunk {
+        guard let handle = try? FileHandle(forReadingFrom: url) else {
+            return Chunk(entries: [], next: requested, reset: false)
+        }
+        defer { try? handle.close() }
+        let size = Int((try? handle.seekToEnd()) ?? 0)
+
+        var start = requested
+        var reset = false
+        var dropFirstLine = false
+        if requested < 0 || requested > size {
+            reset = requested > size
+            start = max(0, size - tailBytes)
+            dropFirstLine = start > 0
+        }
+        let end = min(size, start + maxChunk)
+        guard end > start else { return Chunk(entries: [], next: start, reset: reset) }
+        try? handle.seek(toOffset: UInt64(start))
+        guard let data = try? handle.read(upToCount: end - start), !data.isEmpty else {
+            return Chunk(entries: [], next: start, reset: reset)
+        }
+
+        // Whole lines only: the last one may still be being written.
+        guard let lastNewline = data.lastIndex(of: 0x0A) else {
+            // One line longer than a whole chunk: step over it rather than
+            // stopping here for good.
+            let next = data.count >= maxChunk ? end : start
+            return Chunk(entries: [], next: next, reset: reset)
+        }
+        let consumed = lastNewline - data.startIndex + 1
+        var body = data.prefix(consumed)
+        // A tail starts mid-line.
+        if dropFirstLine, let first = body.firstIndex(of: 0x0A) {
+            body = body[body.index(after: first)...]
+        }
+        var entries: [[String: Any]] = []
+        for line in body.split(separator: 0x0A) {
+            entries += parse(Data(line))
+        }
+        return Chunk(entries: entries, next: start + consumed, reset: reset)
+    }
+
+    // MARK: - One line
+
+    private static let userMark = Data(#""type":"user""#.utf8)
+    private static let assistantMark = Data(#""type":"assistant""#.utf8)
+
+    private static func parse(_ line: Data) -> [[String: Any]] {
+        // Most of a transcript is tool output and bookkeeping; looking for the
+        // two kinds that matter is far cheaper than parsing every line.
+        guard line.range(of: userMark) != nil || line.range(of: assistantMark) != nil else { return [] }
+        guard let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+              let type = object["type"] as? String,
+              type == "user" || type == "assistant",
+              (object["isSidechain"] as? Bool) != true,
+              (object["isMeta"] as? Bool) != true,
+              let message = object["message"] as? [String: Any] else { return [] }
+        let time = object["timestamp"] as? String
+        var entries: [[String: Any]] = []
+        func add(_ role: String, _ text: String, _ extra: [String: Any] = [:]) {
+            var entry = extra
+            entry["role"] = role
+            entry["text"] = text
+            if let time { entry["ts"] = time }
+            entries.append(entry)
+        }
+
+        if type == "user" {
+            if let text = message["content"] as? String {
+                if let said = userText(text) { add(said.role, said.text) }
+            } else if let blocks = message["content"] as? [[String: Any]] {
+                for block in blocks {
+                    switch block["type"] as? String {
+                    case "text":
+                        if let said = userText(block["text"] as? String ?? "") { add(said.role, said.text) }
+                    case "image":
+                        add("user", "[image]")
+                    case "tool_result" where (block["is_error"] as? Bool) == true:
+                        add("tool", clip(resultText(block), 240), ["tool": "Error", "error": true])
+                    default:
+                        break
+                    }
+                }
+            }
+        } else if let blocks = message["content"] as? [[String: Any]] {
+            for block in blocks {
+                switch block["type"] as? String {
+                case "text":
+                    let text = (block["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !text.isEmpty { add("assistant", text) }
+                case "tool_use":
+                    let name = block["name"] as? String ?? "Tool"
+                    let input = block["input"] as? [String: Any] ?? [:]
+                    add("tool", detail(of: name, input), ["tool": displayName(name)])
+                default:
+                    break
+                }
+            }
+        }
+        return entries
+    }
+
+    /// What a user line says, with the wrappers Claude Code puts around
+    /// commands and reminders taken off. Nil when nothing is left that a
+    /// person typed or would want to see.
+    private static func userText(_ raw: String) -> (role: String, text: String)? {
+        var text = raw.replacingOccurrences(of: #"<system-reminder>[\s\S]*?</system-reminder>"#,
+                                            with: "", options: .regularExpression)
+        if let name = tag("command-name", in: text) {
+            let args = tag("command-args", in: text) ?? ""
+            let command = name.hasPrefix("/") ? name : "/" + name
+            return ("note", args.isEmpty ? command : "\(command) \(args)")
+        }
+        if let command = tag("bash-input", in: text) { return ("user", "! " + command) }
+        if text.contains("<local-command-stdout>") || text.contains("<bash-stdout>")
+            || text.contains("<local-command-caveat>") { return nil }
+        if text.contains("<task-notification>") { return ("note", "A background task reported back") }
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        if text.hasPrefix("[Request interrupted") { return ("note", "Interrupted") }
+        return ("user", text)
+    }
+
+    private static func tag(_ name: String, in text: String) -> String? {
+        guard let open = text.range(of: "<\(name)>"),
+              let close = text.range(of: "</\(name)>", range: open.upperBound..<text.endIndex) else { return nil }
+        return text[open.upperBound..<close.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func resultText(_ block: [String: Any]) -> String {
+        if let text = block["content"] as? String { return text }
+        let parts = (block["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }
+        return parts.joined(separator: "\n")
+    }
+
+    /// `mcp__server__tool` reads as `tool`.
+    private static func displayName(_ name: String) -> String {
+        guard name.hasPrefix("mcp__") else { return name }
+        return name.components(separatedBy: "__").last ?? name
+    }
+
+    /// The one thing about a tool call worth a glance: the command, the file,
+    /// the pattern.
+    private static func detail(of name: String, _ input: [String: Any]) -> String {
+        func string(_ key: String) -> String? {
+            (input[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        }
+        let text: String?
+        switch name {
+        case "Bash":
+            text = string("command").map { $0.components(separatedBy: "\n").first ?? $0 }
+        case "Read", "Edit", "Write", "MultiEdit", "NotebookEdit":
+            text = string("file_path").map { path in
+                path.split(separator: "/").suffix(2).joined(separator: "/")
+            }
+        case "Grep", "Glob":
+            text = string("pattern")
+        case "Agent", "Task":
+            text = string("description")
+        case "WebSearch":
+            text = string("query")
+        case "WebFetch":
+            text = string("url")
+        case "TodoWrite":
+            text = "updated the to-do list"
+        default:
+            text = input.values.lazy.compactMap { $0 as? String }.first { !$0.isEmpty }
+        }
+        return clip(text ?? "", 160)
+    }
+
+    private static func clip(_ text: String, _ limit: Int) -> String {
+        let flat = text.replacingOccurrences(of: "\n", with: " ")
+        return flat.count > limit ? String(flat.prefix(limit)) + "…" : flat
+    }
+}

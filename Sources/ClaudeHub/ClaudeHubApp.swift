@@ -161,6 +161,10 @@ struct ClaudeHubApp: App {
                 .keyboardShortcut("l", modifiers: [.command, .shift])
 
                 AccountItems(accounts: accounts, tabs: tabs, usage: usage)
+
+                Divider()
+
+                RemoteAccessMenuItem()
             }
             CommandMenu("Tabs") {
                 ForEach(1..<10, id: \.self) { number in
@@ -170,6 +174,21 @@ struct ClaudeHubApp: App {
                 }
             }
         }
+
+        Window("Remote Access", id: "remote-access") {
+            RemoteAccessView()
+        }
+        .windowResizability(.contentSize)
+    }
+}
+
+/// Claude → Remote Access…, a view for the same reason as `NewItemCommands`:
+/// it needs `openWindow`.
+private struct RemoteAccessMenuItem: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button("Remote Access…") { openWindow(id: "remote-access") }
     }
 }
 

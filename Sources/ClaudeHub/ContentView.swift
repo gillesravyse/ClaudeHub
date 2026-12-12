@@ -275,6 +275,8 @@ struct ContentView: View {
             // for the first scan — off the sidebar's own update cycle.
             usage.startPolling { store.projects.first?.path }
             cursorUsage.start()
+            // Starts serving the phone, if remote access is on.
+            RemoteAccess.shared.attach(store: store, tabs: tabs, accounts: accounts, usage: usage)
         }
 
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in

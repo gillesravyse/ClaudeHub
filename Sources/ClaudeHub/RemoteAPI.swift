@@ -1,0 +1,387 @@
+import AppKit
+
+/// What the remote web app can ask, answered from the same models the window
+/// uses. Runs on the main queue, like everything that touches them.
+enum RemoteAPI {
+    static func respond(to request: HTTPRequest, remote: RemoteAccess) -> HTTPResponse {
+        switch (request.method, request.path) {
+        case ("GET", "/"), ("GET", "/index.html"): return page()
+        case ("GET", "/manifest.webmanifest"): return manifest()
+        case ("GET", "/icon.png"): return icon()
+        default: break
+        }
+        guard request.path.hasPrefix("/api/") else { return .error("Not found", status: 404) }
+        if let refusal = remote.authorize(request) { return refusal }
+        guard let store = remote.store, let tabs = remote.tabs, let accounts = remote.accounts else {
+            return .error("ClaudeHub has no window open on the Mac.", status: 503)
+        }
+        let models = Models(remote: remote, store: store, tabs: tabs, accounts: accounts, usage: remote.usage)
+
+        switch (request.method, request.path) {
+        case ("GET", "/api/state"): return .json(state(models))
+        case ("GET", "/api/projects"): return .json(projects(models))
+        case ("GET", "/api/tab"): return tabDetail(models, request)
+        case ("POST", "/api/send"): return send(models, request)
+        case ("POST", "/api/key"): return key(models, request)
+        case ("POST", "/api/open"): return open(models, request)
+        case ("POST", "/api/new"): return newSession(models, request)
+        case ("POST", "/api/start"): return start(models, request)
+        case ("POST", "/api/account"): return switchAccount(models, request)
+        default: return .error("Not found", status: 404)
+        }
+    }
+
+    private struct Models {
+        let remote: RemoteAccess
+        let store: SessionStore
+        let tabs: TabsModel
+        let accounts: AccountStore
+        let usage: UsageStore?
+    }
+
+    // MARK: - Overview
+
+    private static func state(_ m: Models) -> [String: Any] {
+        m.remote.refreshLimitsIfStale()
+        m.remote.refreshSessionsIfStale()
+        let chats = m.tabs.tabs.filter(\.isChat)
+            .enumerated()
+            .sorted { lhs, rhs in
+                let (a, b) = (rank(lhs.element), rank(rhs.element))
+                return a != b ? a < b : lhs.offset < rhs.offset
+            }
+            .map { describe($0.element) }
+        return ["tabs": chats, "accounts": accounts(m), "mac": RemoteAccess.computerName]
+    }
+
+    /// The ones that want you first, then the ones at work.
+    private static func rank(_ tab: TerminalTab) -> Int {
+        switch TerminalManager.shared.activity(of: tab.id) {
+        case .needsInput: return 0
+        case .finished: return 1
+        case .busy, .background: return 2
+        case .idle: return 3
+        case .stopped: return 4
+        case .dead: return 5
+        }
+    }
+
+    private static func describe(_ tab: TerminalTab) -> [String: Any] {
+        let manager = TerminalManager.shared
+        var info: [String: Any] = [
+            "id": tab.id,
+            "title": tab.title,
+            "folder": TabsModel.folderName(tab.cwd),
+            "activity": name(of: manager.activity(of: tab.id)),
+            "cursor": tab.isCursor,
+        ]
+        if tab.isCursor {
+            info["account"] = "Cursor"
+        } else {
+            info["account"] = manager.profile(of: tab).map(TabsModel.shortLabel) ?? "signed-in account"
+        }
+        if let session = tab.sessionID { info["session"] = session }
+        if let at = manager.finishedAt(tab.id) { info["finishedAt"] = at.timeIntervalSince1970 }
+        if let notice = manager.limitNotices[tab.id] { info["limit"] = notice }
+        if let pending = manager.pendingSwitch(of: tab.id) {
+            info["movingTo"] = TabsModel.shortLabel(pending.account)
+        }
+        return info
+    }
+
+    private static func name(of activity: TerminalActivity) -> String {
+        switch activity {
+        case .stopped: return "stopped"
+        case .idle: return "idle"
+        case .busy: return "busy"
+        case .background: return "background"
+        case .finished: return "finished"
+        case .needsInput: return "needsInput"
+        case .dead: return "dead"
+        }
+    }
+
+    private static func accounts(_ m: Models) -> [[String: Any]] {
+        let active = m.accounts.activeProfile
+        var list: [[String: Any]] = []
+        var signedIn: [String: Any] = [
+            "name": NSNull(),
+            "label": m.accounts.current?.email ?? "Signed-in account",
+            "active": active == nil,
+        ]
+        signedIn["session"] = window(m.usage?.signedInSession)
+        signedIn["week"] = window(m.usage?.signedInWeek)
+        list.append(signedIn)
+        for profile in m.accounts.tokenProfiles {
+            let status = m.accounts.status(of: profile)
+            var entry: [String: Any] = ["name": profile, "label": profile, "active": profile == active]
+            entry["session"] = window(status.session)
+            entry["week"] = window(status.week)
+            if let problem = status.problem { entry["problem"] = problem }
+            list.append(entry)
+        }
+        return list
+    }
+
+    private static func window(_ window: UsageWindow?) -> Any {
+        guard let window else { return NSNull() }
+        var value: [String: Any] = ["percent": window.percent, "resets": window.resets]
+        if let at = window.resetsAt { value["resetsAt"] = at.timeIntervalSince1970 }
+        return value
+    }
+
+    private static func projects(_ m: Models) -> [[String: Any]] {
+        m.remote.refreshSessionsIfStale()
+        let hidden = m.store.hiddenSessionIDs
+        return m.store.projects
+            .sorted { $0.lastActivity > $1.lastActivity }
+            .prefix(25)
+            .map { project in
+                let sessions = project.sessions
+                    .filter { !hidden.contains($0.id) }
+                    .sorted { $0.lastActivity > $1.lastActivity }
+                    .prefix(8)
+                    .map { session -> [String: Any] in
+                        [
+                            "id": session.id,
+                            "title": session.title,
+                            "last": session.lastActivity.timeIntervalSince1970,
+                            "cursor": session.isCursor,
+                            "open": m.tabs.tab(forSessionID: session.id) != nil,
+                        ]
+                    }
+                return [
+                    "name": project.name,
+                    "path": project.path,
+                    "last": project.lastActivity.timeIntervalSince1970,
+                    "sessions": Array(sessions),
+                ]
+            }
+    }
+
+    // MARK: - One conversation
+
+    private static func tab(_ m: Models, _ id: String?) -> TerminalTab? {
+        guard let id else { return nil }
+        return m.tabs.tabs.first { $0.id == id && $0.isChat }
+    }
+
+    private static func tabDetail(_ m: Models, _ request: HTTPRequest) -> HTTPResponse {
+        guard let tab = tab(m, request.query["id"]) else {
+            return .error("This session is no longer open on the Mac.", status: 404)
+        }
+        let manager = TerminalManager.shared
+        // Looking at it here is looking at it.
+        manager.markRead(tab.id)
+        m.remote.noteViewed(tab.id)
+
+        var result: [String: Any] = ["tab": describe(tab)]
+        let screen = manager.screenText(of: tab.id) ?? ""
+        result["screen"] = screen
+        if manager.activity(of: tab.id) == .needsInput {
+            result["options"] = options(in: screen)
+        }
+        let from = Int(request.query["from"] ?? "") ?? -1
+        if tab.isConversation, let session = tab.sessionID,
+           let url = m.remote.transcriptURL(for: session) {
+            let chunk = RemoteTranscript.read(url, from: from)
+            result["entries"] = chunk.entries
+            result["next"] = chunk.next
+            result["reset"] = chunk.reset
+        } else {
+            result["entries"] = [[String: Any]]()
+            result["next"] = from
+        }
+        return .json(result)
+    }
+
+    /// The numbered choices a permission prompt or a question offers, read
+    /// off the bottom of the screen: `❯ 1. Yes`, `2. Yes, and don't ask again`.
+    private static func options(in screen: String) -> [[String: String]] {
+        let pattern = #"^[\s│]*(?:[❯›>]\s*)?(\d{1,2})[.)]\s+(.+?)[\s│]*$"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        var found: [(number: Int, label: String)] = []
+        for line in screen.components(separatedBy: "\n").suffix(40) {
+            let range = NSRange(line.startIndex..., in: line)
+            guard let match = regex.firstMatch(in: line, range: range),
+                  let numberRange = Range(match.range(at: 1), in: line),
+                  let labelRange = Range(match.range(at: 2), in: line),
+                  let number = Int(line[numberRange]) else { continue }
+            found.append((number, String(line[labelRange])))
+        }
+        // The last list that counts up from 1: anything above it on screen is
+        // history.
+        guard let start = found.lastIndex(where: { $0.number == 1 }) else { return [] }
+        var choices: [[String: String]] = []
+        for (offset, option) in found[start...].enumerated() {
+            guard option.number == offset + 1 else { break }
+            choices.append(["key": String(option.number), "label": option.label])
+        }
+        return choices
+    }
+
+    private static func send(_ m: Models, _ request: HTTPRequest) -> HTTPResponse {
+        let body = request.json
+        guard let tab = tab(m, body["id"] as? String) else {
+            return .error("This session is no longer open on the Mac.", status: 404)
+        }
+        guard let text = body["text"] as? String,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return .error("Nothing to send.", status: 400)
+        }
+        let force = body["force"] as? Bool ?? false
+        let manager = TerminalManager.shared
+        guard manager.isRunning(tab.id) else {
+            return .error("This session is not running. Start it first.", status: 409, extra: ["code": "stopped"])
+        }
+        if manager.activity(of: tab.id) == .needsInput, !force {
+            return .error("Claude is asking something. Answer that first.", status: 409,
+                          extra: ["code": "question"])
+        }
+        // Text left in the prompt on the Mac would end up in front of this
+        // message — say so rather than send a mix of the two.
+        if !force, let draft = manager.draft(in: tab.id) {
+            return .error("There is unsent text in this session on the Mac.", status: 409,
+                          extra: ["code": "draft", "draft": draft])
+        }
+        guard manager.submit(text, to: tab.id) else {
+            return .error("The session did not take it.", status: 409)
+        }
+        return .json(["ok": true])
+    }
+
+    private static let keys: [String: String] = [
+        "enter": "\r", "esc": "\u{1b}", "tab": "\t", "shift-tab": "\u{1b}[Z",
+        "up": "\u{1b}[A", "down": "\u{1b}[B", "left": "\u{1b}[D", "right": "\u{1b}[C",
+        "backspace": "\u{7f}",
+        "1": "1", "2": "2", "3": "3", "4": "4", "5": "5", "6": "6", "7": "7", "8": "8", "9": "9",
+    ]
+
+    private static func key(_ m: Models, _ request: HTTPRequest) -> HTTPResponse {
+        let body = request.json
+        guard let tab = tab(m, body["id"] as? String) else {
+            return .error("This session is no longer open on the Mac.", status: 404)
+        }
+        guard let name = body["key"] as? String, let sequence = keys[name] else {
+            return .error("Unknown key.", status: 400)
+        }
+        guard TerminalManager.shared.press(sequence, in: tab.id) else {
+            return .error("This session is not running.", status: 409)
+        }
+        return .json(["ok": true])
+    }
+
+    // MARK: - Opening and starting
+
+    private static func open(_ m: Models, _ request: HTTPRequest) -> HTTPResponse {
+        guard let id = request.json["session"] as? String,
+              let session = m.store.projects.lazy.flatMap(\.sessions).first(where: { $0.id == id }) else {
+            return .error("That session is gone.", status: 404)
+        }
+        m.tabs.openSession(session)
+        guard let tab = m.tabs.tab(forSessionID: id) else {
+            return .error("Could not open it.", status: 409)
+        }
+        // A tab opened from a phone has no window to start it.
+        _ = TerminalManager.shared.terminal(for: tab)
+        return .json(["id": tab.id])
+    }
+
+    private static func newSession(_ m: Models, _ request: HTTPRequest) -> HTTPResponse {
+        // Only folders Claude Code has already worked in: those it trusts, and
+        // the only ones a phone has been shown.
+        guard let cwd = request.json["cwd"] as? String,
+              m.store.projects.contains(where: { $0.path == cwd }),
+              FileManager.default.fileExists(atPath: cwd) else {
+            return .error("That folder is not one of your projects.", status: 404)
+        }
+        m.tabs.openNewSession(cwd: cwd)
+        guard let tab = m.tabs.activeTab, tab.cwd == cwd else {
+            return .error("Could not start it.", status: 409)
+        }
+        _ = TerminalManager.shared.terminal(for: tab)
+        m.store.refreshSoon()
+        return .json(["id": tab.id])
+    }
+
+    /// Starts a tab that is not running: one restored but never shown, or one
+    /// whose process ended.
+    private static func start(_ m: Models, _ request: HTTPRequest) -> HTTPResponse {
+        guard let tab = tab(m, request.json["id"] as? String) else {
+            return .error("This session is no longer open on the Mac.", status: 404)
+        }
+        let manager = TerminalManager.shared
+        if manager.isDead(tab.id) {
+            if tab.isCursor { m.tabs.restartCursorChat(tab.id) } else { manager.relaunch(tab) }
+        }
+        if !manager.isRunning(tab.id) { _ = manager.terminal(for: tab) }
+        return .json(["ok": true])
+    }
+
+    private static func switchAccount(_ m: Models, _ request: HTTPRequest) -> HTTPResponse {
+        let profile = request.json["profile"] as? String
+        if let profile, !m.accounts.tokenProfiles.contains(profile) {
+            return .error("No saved account by that name.", status: 404)
+        }
+        // The same as picking it in the menu: every conversation moves, the
+        // busy ones once they are done.
+        if m.accounts.activeProfile != profile { m.accounts.setActive(profile) }
+        return .json(state(m))
+    }
+
+    // MARK: - The page
+
+    private static func page() -> HTTPResponse {
+        guard let data = pageData else {
+            return HTTPResponse(status: 404, contentType: "text/plain; charset=utf-8",
+                                body: Data("The remote page is missing from this build.".utf8))
+        }
+        return HTTPResponse(
+            status: 200, contentType: "text/html; charset=utf-8", body: data,
+            headers: ["Content-Security-Policy":
+                        "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                        + "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'"])
+    }
+
+    /// Bundled with the app; read from the source tree in a `swift run` build.
+    private static var pageData: Data? {
+        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("remote/index.html"),
+           let data = try? Data(contentsOf: bundled) {
+            return data
+        }
+        let source = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Resources/remote/index.html")
+        return try? Data(contentsOf: source)
+    }
+
+    private static func manifest() -> HTTPResponse {
+        // No start_url: the app opens where it was added from, which is the
+        // address that carries the pairing code.
+        let manifest: [String: Any] = [
+            "name": "ClaudeHub", "short_name": "ClaudeHub", "display": "standalone",
+            "background_color": "#1e1e1e", "theme_color": "#1e1e1e",
+            "icons": [["src": "/icon.png", "sizes": "180x180", "type": "image/png"]],
+        ]
+        var response = HTTPResponse.json(manifest)
+        response.contentType = "application/manifest+json"
+        return response
+    }
+
+    private static func icon() -> HTTPResponse {
+        guard let data = iconData else { return .error("No icon", status: 404) }
+        return HTTPResponse(status: 200, contentType: "image/png", body: data)
+    }
+
+    private static let iconData: Data? = {
+        let size = NSSize(width: 180, height: 180)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        NSColor(calibratedWhite: 0.118, alpha: 1).setFill()
+        NSRect(origin: .zero, size: size).fill()
+        NSApp.applicationIconImage.draw(in: NSRect(origin: .zero, size: size))
+        image.unlockFocus()
+        guard let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff) else { return nil }
+        return bitmap.representation(using: .png, properties: [:])
+    }()
+}

@@ -28,6 +28,9 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/ClaudeHub "$APP/Contents/MacOS/$EXECUTABLE"
 cp Resources/Info.plist "$APP/Contents/"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/" 2>/dev/null || true
+# The web app a phone gets from Remote Access.
+mkdir -p "$APP/Contents/Resources/remote"
+cp Resources/remote/index.html "$APP/Contents/Resources/remote/"
 plutil -replace CFBundleExecutable -string "$EXECUTABLE" "$APP/Contents/Info.plist"
 plutil -replace CFBundleIdentifier -string "$BUNDLE_ID" "$APP/Contents/Info.plist"
 plutil -replace CFBundleName -string "$NAME" "$APP/Contents/Info.plist"
