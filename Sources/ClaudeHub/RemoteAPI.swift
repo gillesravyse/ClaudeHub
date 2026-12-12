@@ -198,23 +198,45 @@ enum RemoteAPI {
         }
     }
 
+    /// The accounts as the menu on the Mac lists them, with the same "most
+    /// room" verdict: `room` is the score it compares (higher is better),
+    /// `best` marks the winner.
     private static func accounts(_ m: Models) -> [[String: Any]] {
         let active = m.accounts.activeProfile
+        // A saved account that is the signed-in account itself stands in for
+        // it, as in the menu, so the same account is not listed twice.
+        let twin = m.accounts.signedInTwin
+        let signedIn = (session: m.usage?.signedInSession, week: m.usage?.signedInWeek)
+        let roomiest = m.accounts.roomiest(signedIn: twin == nil ? signedIn : (nil, nil))
         var list: [[String: Any]] = []
-        var signedIn: [String: Any] = [
-            "name": NSNull(),
-            "label": m.accounts.current?.email ?? "Signed-in account",
-            "active": active == nil,
-        ]
-        signedIn["session"] = window(m.usage?.signedInSession)
-        signedIn["week"] = window(m.usage?.signedInWeek)
-        list.append(signedIn)
+        if twin == nil {
+            var entry: [String: Any] = [
+                "name": NSNull(),
+                "label": m.accounts.current?.email ?? "Signed-in account",
+                "active": active == nil,
+            ]
+            entry["session"] = window(signedIn.session)
+            entry["week"] = window(signedIn.week)
+            if let room = AccountStore.headroom(session: signedIn.session, week: signedIn.week) {
+                entry["room"] = room
+            }
+            if roomiest == .signedIn { entry["best"] = true }
+            list.append(entry)
+        }
         for profile in m.accounts.tokenProfiles {
             let status = m.accounts.status(of: profile)
-            var entry: [String: Any] = ["name": profile, "label": profile, "active": profile == active]
+            let isActive = profile == active || (active == nil && profile == twin)
+            var entry: [String: Any] = ["name": profile, "label": profile, "active": isActive]
             entry["session"] = window(status.session)
             entry["week"] = window(status.week)
-            if let problem = status.problem { entry["problem"] = problem }
+            if let problem = status.problem {
+                entry["problem"] = problem
+                entry["problemShort"] = status.locked ? "Locked in the keychain"
+                    : status.isOrganizationRefusal ? "No subscription access" : "Token rejected"
+            } else if let room = AccountStore.headroom(session: status.session, week: status.week) {
+                entry["room"] = room
+            }
+            if roomiest == .saved(profile) { entry["best"] = true }
             list.append(entry)
         }
         return list
