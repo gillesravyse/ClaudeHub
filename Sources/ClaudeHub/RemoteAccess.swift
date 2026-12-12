@@ -47,6 +47,15 @@ final class RemoteAccess: ObservableObject {
     @Published var publicURL: String {
         didSet { defaults.set(publicURL, forKey: Keys.publicURL) }
     }
+    /// Lets the local network connect over plain HTTP, besides Tailscale and
+    /// the bridge. Off: on someone else's Wi-Fi, plain HTTP shows the pairing
+    /// code and the session to anyone listening.
+    @Published var allowLocalNetwork: Bool {
+        didSet {
+            defaults.set(allowLocalNetwork, forKey: Keys.allowLocalNetwork)
+            server?.allowLocalNetwork = allowLocalNetwork
+        }
+    }
     @Published private(set) var pairingCode: String
     @Published private(set) var listening = false
     @Published private(set) var problem: String?
@@ -63,6 +72,10 @@ final class RemoteAccess: ObservableObject {
     private var awakeActivity: NSObjectProtocol?
     private var failures: [String: (count: Int, since: Date)] = [:]
     private var loginFailures: [String: (count: Int, since: Date)] = [:]
+    /// Wrong two-step codes from everywhere together, this past hour: the cap
+    /// that holds however many addresses a guesser rotates through.
+    private var recentWrongCodes: [Date] = []
+    private var signInPausedUntil: Date?
     /// The tabs a device is looking at right now, so it is not also sent a
     /// notification about what it can see happen.
     private var viewedAt: [String: Date] = [:]
@@ -76,6 +89,7 @@ final class RemoteAccess: ObservableObject {
         static let ntfyTopic = "remoteAccessNtfyTopic"
         static let pairingCode = "remoteAccessPairingCode"
         static let publicURL = "remoteAccessPublicURL"
+        static let allowLocalNetwork = "remoteAccessAllowLocalNetwork"
     }
 
     private init() {
@@ -83,6 +97,7 @@ final class RemoteAccess: ObservableObject {
         keepAwake = defaults.object(forKey: Keys.keepAwake) as? Bool ?? true
         ntfyTopic = defaults.string(forKey: Keys.ntfyTopic) ?? ""
         publicURL = defaults.string(forKey: Keys.publicURL) ?? ""
+        allowLocalNetwork = defaults.bool(forKey: Keys.allowLocalNetwork)
         if let code = defaults.string(forKey: Keys.pairingCode), code.count >= 32 {
             pairingCode = code
         } else {
@@ -161,6 +176,7 @@ final class RemoteAccess: ObservableObject {
                     break
                 }
             }
+            server.allowLocalNetwork = allowLocalNetwork
             self.server = server
         } catch {
             problem = "Could not start: \(error.localizedDescription)"
@@ -203,12 +219,13 @@ final class RemoteAccess: ObservableObject {
         let now = Date()
         let key = Self.clientKey(request)
         let hidden = Self.isBridge(request)
-        if Self.isLocked(key, in: &failures, now: now) {
-            return hidden ? .notFound : .error("Too many wrong pairing codes. Try again in ten minutes.", status: 429)
-        }
-        guard let given = request.headers["x-claudehub-code"] ?? Self.cookie("ch_device", in: request),
-              Self.same(given, pairingCode) else {
-            Self.count(key, in: &failures, now: now)
+        // The API takes the code from the header only: a cookie alone would
+        // let another page on this host send requests in the device's name.
+        guard let given = request.headers["x-claudehub-code"], Self.same(given, pairingCode) else {
+            if request.headers["x-claudehub-code"] != nil { Self.count(key, in: &failures, now: now) }
+            if Self.isLocked(key, in: &failures, now: now) {
+                return hidden ? .notFound : .error("Too many wrong pairing codes. Try again in ten minutes.", status: 429)
+            }
             return hidden ? .notFound : .error("Not paired", status: 401)
         }
         if hidden, !RemoteLogin.shared.isEnabled {
@@ -222,26 +239,40 @@ final class RemoteAccess: ObservableObject {
         return nil
     }
 
-    /// Whether the device link's code is right, for the page itself.
+    /// Whether a device link's code, or its cookie, is right, for the page
+    /// and its files. A missing one is no attempt at all and is not counted:
+    /// browsers fetch the manifest and the icon without cookies.
     func isPaired(_ request: HTTPRequest, code: String?) -> Bool {
+        guard let code, !code.isEmpty else { return false }
+        if Self.same(code, pairingCode) { return true }
         let key = Self.clientKey(request)
-        let now = Date()
-        guard !Self.isLocked(key, in: &failures, now: now) else { return false }
-        guard let code, Self.same(code, pairingCode) else {
-            Self.count(key, in: &failures, now: now)
-            return false
-        }
-        return true
+        Self.count(key, in: &failures, now: Date())
+        return false
     }
 
     /// Signs a paired device in with a code from the authenticator: a new
-    /// session, or nil. Five wrong codes lock that address out for ten minutes.
+    /// session, or nil. Five wrong codes lock that address out for ten
+    /// minutes; ten wrong ones from anywhere within an hour pause sign-in for
+    /// an hour and say so on your devices.
     func signIn(_ request: HTTPRequest, code: String) -> String? {
         let key = Self.clientKey(request)
         let now = Date()
+        if let paused = signInPausedUntil, paused > now { return nil }
         guard !Self.isLocked(key, in: &loginFailures, now: now, limit: 5) else { return nil }
         guard let session = RemoteLogin.shared.signIn(code: code) else {
             Self.count(key, in: &loginFailures, now: now)
+            recentWrongCodes = recentWrongCodes.filter { now.timeIntervalSince($0) < 3600 } + [now]
+            if recentWrongCodes.count >= 10 {
+                signInPausedUntil = now.addingTimeInterval(3600)
+                recentWrongCodes = []
+                RemotePush.shared.send(title: "Sign-in paused",
+                                       body: "Ten wrong two-step codes in an hour. Nobody can sign in for the next hour.",
+                                       tab: nil, urgent: true)
+                if ntfyTarget != nil {
+                    publish(title: "Sign-in paused", message: "Ten wrong two-step codes in an hour.",
+                            priority: 5, tags: ["warning"])
+                }
+            }
             return nil
         }
         loginFailures[key] = nil
@@ -259,6 +290,11 @@ final class RemoteAccess: ObservableObject {
     }
 
     private static func count(_ key: String, in table: inout [String: (count: Int, since: Date)], now: Date) {
+        // A table that only grows is memory anyone can fill with made-up
+        // addresses: past a size, forget what is older than the lockout.
+        if table.count > 2000 {
+            table = table.filter { now.timeIntervalSince($0.value.since) < 600 }
+        }
         var record = table[key] ?? (0, now)
         record.count += 1
         record.since = now
@@ -274,7 +310,11 @@ final class RemoteAccess: ObservableObject {
     /// Who is asking, for counting wrong codes. Behind the bridge every
     /// request comes from the proxy, which passes the real address on.
     static func clientKey(_ request: HTTPRequest) -> String {
-        if isBridge(request), let real = request.headers["x-real-ip"], !real.isEmpty {
+        // Only the bridge proxy — which reaches this Mac over Tailscale — gets
+        // to name the real address; from anywhere else the header would let a
+        // guesser pick a fresh one for every try.
+        if isBridge(request), RemoteServer.isTailscale(client: request.client),
+           let real = request.headers["x-real-ip"], !real.isEmpty {
             return "bridge " + real
         }
         return request.client
@@ -476,11 +516,11 @@ final class RemoteAccess: ObservableObject {
                     otherVPNs.append(Address(host: ip, kind: "VPN — only devices on that VPN",
                                              base: "http://\(ip):7861"))
                 }
-            } else if RemoteServer.isPrivate(v4: bytes) {
+            } else if shared.allowLocalNetwork, RemoteServer.isPrivate(v4: bytes) {
                 local.append(Address(host: ip, kind: "This network only", base: "http://\(ip):7861"))
             }
         }
-        if let name = SCDynamicStoreCopyLocalHostName(nil) as String? {
+        if shared.allowLocalNetwork, let name = SCDynamicStoreCopyLocalHostName(nil) as String? {
             local.insert(Address(host: "\(name).local", kind: "This network only",
                                  base: "http://\(name).local:7861"), at: 0)
         }

@@ -10,7 +10,7 @@
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#1e1e1e" media="(prefers-color-scheme: dark)">
 <link rel="apple-touch-icon" href="/icon.png">
-<link rel="manifest" href="/manifest.webmanifest">
+<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
 <title>ClaudeHub</title>
 <style>
 :root {
@@ -41,6 +41,7 @@ header {
   border-bottom: 1px solid var(--line); flex: none;
 }
 .titles { flex: 1; min-width: 0; }
+#home .titles { min-width: 96px; }
 h1 { font-size: 17px; font-weight: 600; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sub { font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .back { font-size: 30px; line-height: 1; padding: 0 8px 4px 0; color: var(--accent); }
@@ -50,8 +51,9 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; white-space: nowrap; overflow
 .icon.bell.on svg { fill: currentColor; }
 .chip {
   font-size: 13px; padding: 6px 10px; border-radius: 999px; background: var(--card); color: var(--fg);
-  max-width: 55vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  max-width: 38vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+body.wide #home .chip { max-width: 150px; }
 .scroll { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
 
 #offline {
@@ -184,10 +186,66 @@ textarea:focus { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)
 .pair .logo { font-size: 44px; color: var(--accent); }
 .pair p { color: var(--muted); }
 
-@media (min-width: 760px) {
-  #messages, .question, .status, .keys, .composer { padding-left: max(14px, calc((100vw - 760px) / 2)); padding-right: max(14px, calc((100vw - 760px) / 2)); }
-  .question { margin-left: max(10px, calc((100vw - 760px) / 2)); margin-right: max(10px, calc((100vw - 760px) / 2)); padding: 12px; }
+/* Home: search, view switch, rows */
+.toolbar { display: flex; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); flex: none; }
+.search {
+  flex: 1; min-width: 0; font: inherit; font-size: 15px; color: var(--fg); background: var(--card);
+  border: 1px solid var(--line); border-radius: 10px; padding: 7px 11px; outline: none;
 }
+.search:focus { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
+.segmented { display: flex; background: var(--card); border-radius: 10px; padding: 2px; flex: none; }
+.segmented button { font-size: 13px; padding: 5px 10px; border-radius: 8px; color: var(--muted); }
+.segmented button.on { background: var(--raised); color: var(--fg); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+.row.selected { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.dot.closed { background: transparent; box-shadow: inset 0 0 0 1.5px var(--grey); }
+.meta .time { font-variant-numeric: tabular-nums; }
+.add { font-size: 26px; font-weight: 300; color: var(--accent); }
+.count { font-weight: 500; color: var(--muted); margin-left: 4px; }
+
+/* Conversation extras */
+details.tools { margin: 8px 0; border-left: 2px solid var(--line); padding-left: 10px; }
+details.tools > summary {
+  list-style: none; cursor: pointer; font-size: 13px; color: var(--muted); padding: 2px 0; user-select: none;
+}
+details.tools > summary::-webkit-details-marker { display: none; }
+details.tools > summary::before { content: "▸ "; }
+details.tools[open] > summary::before { content: "▾ "; }
+details.tools > summary.error { color: var(--red); }
+.when { font-size: 11.5px; color: var(--muted); text-align: right; margin: 2px 4px 0 0; }
+#chat { position: relative; }
+.jump {
+  position: absolute; right: 16px; bottom: 140px; width: 38px; height: 38px; border-radius: 50%;
+  background: var(--raised); border: 1px solid var(--line); box-shadow: 0 4px 14px rgba(0,0,0,.18);
+  font-size: 18px; z-index: 5;
+}
+.status button.stop { color: var(--red); font-weight: 600; }
+.attachments { display: flex; gap: 8px; padding: 6px 10px 0; overflow-x: auto; flex: none; }
+.attachment {
+  display: flex; align-items: center; gap: 6px; padding: 4px 6px 4px 4px; border-radius: 10px;
+  background: var(--card); border: 1px solid var(--line); font-size: 13px; flex: none; max-width: 220px;
+}
+.attachment img { width: 34px; height: 34px; object-fit: cover; border-radius: 7px; }
+.attachment span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.attachment button { color: var(--muted); font-size: 16px; padding: 0 4px; }
+.slash { margin: 0 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); flex: none; overflow: hidden; }
+.slash button { display: block; width: 100%; text-align: left; padding: 9px 12px; font-size: 14px; border-bottom: 1px solid var(--line); }
+.slash button:last-child { border-bottom: 0; }
+.slash b { font-family: var(--mono); font-weight: 500; margin-right: 8px; }
+.slash span { color: var(--muted); }
+#placeholder { align-items: center; justify-content: center; color: var(--muted); }
+
+@media (min-width: 760px) {
+  #messages, .question, .status, .keys, .composer, .attachments { padding-left: max(14px, calc((100% - 760px) / 2)); padding-right: max(14px, calc((100% - 760px) / 2)); }
+  .question, .slash { margin-left: max(10px, calc((100% - 760px) / 2)); margin-right: max(10px, calc((100% - 760px) / 2)); padding: 12px; }
+  .slash { padding: 0; }
+}
+
+/* Wide screens (a laptop): the list on the left, the conversation beside it */
+body.wide { display: grid; grid-template-columns: minmax(300px, 380px) 1fr; }
+body.wide #pair, body.wide #login { grid-column: 1 / -1; }
+body.wide #home { border-right: 1px solid var(--line); grid-column: 1; grid-row: 1; }
+body.wide #chat, body.wide #placeholder { grid-column: 2; grid-row: 1; min-width: 0; }
+body.wide .back { display: none; }
 </style>
 </head>
 <body>
@@ -221,9 +279,21 @@ textarea:focus { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)
            stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/>
         <path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
     </button>
+    <button class="icon add" id="newBtn" aria-label="New session" title="New session">+</button>
     <button class="chip" id="accountChip">Account</button>
   </header>
+  <div class="toolbar">
+    <input class="search" id="search" type="search" placeholder="Search sessions" autocomplete="off">
+    <div class="segmented" id="mode">
+      <button data-mode="sessions" class="on">Sessions</button>
+      <button data-mode="projects">Projects</button>
+    </div>
+  </div>
   <main class="scroll" id="homeList"></main>
+</section>
+
+<section id="placeholder" hidden>
+  <div>Pick a session, or start a new one with +.</div>
 </section>
 
 <section id="chat" hidden>
@@ -233,6 +303,7 @@ textarea:focus { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)
     <button class="icon" id="screenBtn" aria-label="Show the terminal" title="Terminal">&#9636;</button>
   </header>
   <main class="scroll" id="messages"></main>
+  <button class="jump" id="jump" hidden aria-label="Jump to the latest">&darr;</button>
   <div class="question" id="question" hidden></div>
   <div class="status" id="status"></div>
   <div class="keys" id="keys" hidden>
@@ -245,6 +316,8 @@ textarea:focus { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)
     <button data-key="tab">Tab</button>
     <button data-key="shift-tab">&#8679;Tab</button>
   </div>
+  <div class="slash" id="slash" hidden></div>
+  <div class="attachments" id="attachments" hidden></div>
   <form class="composer" id="composer">
     <button type="button" class="icon" id="keysBtn" aria-label="Keys" title="Keys">&#9000;</button>
     <button type="button" class="icon" id="attachBtn" aria-label="Attach a file" title="Attach a file">
@@ -263,6 +336,16 @@ textarea:focus { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)
     <button class="chip" id="screenClose">Done</button>
   </header>
   <pre id="screenText"></pre>
+</div>
+
+<div class="sheet" id="newSheet" hidden>
+  <div class="sheet-card">
+    <h2>New session</h2>
+    <div class="meta" style="white-space: normal">In which project? It opens on the Mac, on the account in use.</div>
+    <input class="search" id="newSearch" type="search" placeholder="Search projects" autocomplete="off" style="width:100%;margin-top:10px">
+    <div id="newList"></div>
+    <button class="plain" id="newClose">Cancel</button>
+  </div>
 </div>
 
 <div class="sheet" id="sheet" hidden>
@@ -286,8 +369,9 @@ let code = null;
 // A tapped notification opens the app at "#tab=<id>".
 let openOnStart = null;
 {
-  // A device link is /p/<code>; older ones carried it as #pair=<code>.
-  const match = location.pathname.match(/^\/p\/([A-Za-z0-9_-]+)/) || location.hash.match(/pair=([A-Za-z0-9_-]+)/);
+  // A device link is /p/<code>. The server checked it before sending this
+  // page, so a made-up link never gets to overwrite the stored code.
+  const match = location.pathname.match(/^\/p\/([A-Za-z0-9_-]+)/);
   if (match) { code = match[1]; localStorage.setItem('claudehub-code', code); }
   else code = localStorage.getItem('claudehub-code');
   const tab = location.hash.match(/tab=([^&]+)/);
@@ -368,17 +452,37 @@ const expanded = new Set(JSON.parse(localStorage.getItem('claudehub-expanded') |
 let chat = null;       // { id, next, first }
 let timer = null;
 
+// On a laptop-sized screen the list stays on the left and the conversation
+// opens beside it; on a phone they are two pages.
+const wideQuery = matchMedia('(min-width: 900px)');
+const isWide = () => wideQuery.matches;
+
 function show(name) {
   view = name;
-  for (const id of ['pair', 'login', 'home', 'chat']) $('#' + id).hidden = id !== name;
+  const wide = isWide() && (name === 'home' || name === 'chat');
+  document.body.classList.toggle('wide', wide);
+  $('#pair').hidden = name !== 'pair';
+  $('#login').hidden = name !== 'login';
+  $('#home').hidden = !(name === 'home' || (wide && name === 'chat'));
+  $('#chat').hidden = name !== 'chat';
+  $('#placeholder').hidden = !(wide && name === 'home');
   if (name === 'login') setTimeout(() => $('#loginCode').focus(), 50);
 }
+wideQuery.addEventListener('change', () => { if (view === 'home' || view === 'chat') show(view); });
 
+let beat = 0;
 async function tick() {
   clearTimeout(timer);
   if (document.hidden || view === 'pair' || view === 'login') return;
+  beat += 1;
   try {
-    if (view === 'chat') await pollChat(); else await loadHome();
+    if (view === 'chat') {
+      await pollChat();
+      // The list beside it keeps up too, a little slower.
+      if (isWide() && beat % 3 === 0) await loadHome();
+    } else {
+      await loadHome();
+    }
   } catch (error) { /* shown by api() */ }
   timer = setTimeout(tick, view === 'chat' ? 1200 : 3000);
 }
@@ -392,7 +496,7 @@ async function loadHome(forceProjects = false) {
   const [s, p] = await Promise.all([api('/api/state'), wantProjects ? api('/api/projects') : null]);
   state = s;
   if (p) { projects = p; projectsAt = Date.now(); }
-  if (view === 'home') renderHome();
+  if (!$('#home').hidden) renderHome();
 }
 
 function accountShort(entry) {
@@ -407,48 +511,136 @@ function limitShort(notice) {
 
 function percent(window) { return window && window.percent != null ? `${window.percent}%` : '–'; }
 
-function renderHome() {
-  $('#mac').textContent = state.mac ? `on ${state.mac}` : '';
-  const active = state.accounts.find((a) => a.active);
-  $('#accountChip').textContent = `${accountShort(active)} · ${percent(active?.session)} · ${percent(active?.week)}`;
+let mode = localStorage.getItem('claudehub-mode') === 'projects' ? 'projects' : 'sessions';
+let query = '';
 
-  let html = '<div class="group">Open on the Mac</div>';
-  if (!state.tabs.length) {
-    html += '<div class="empty">Nothing is open. Start a session in one of your projects below.</div>';
-  }
-  for (const tab of state.tabs) {
-    const a = ACTIVITY[tab.activity] || ACTIVITY.stopped;
-    // Out of quota says more than "waiting for you": it will not answer.
-    let status = esc(a.label);
-    if (tab.limit) status = `<span class="warn">${esc(limitShort(tab.limit))}</span>`;
-    else if (tab.activity === 'finished' && tab.finishedAt) status = esc(`Finished ${ago(tab.finishedAt)}`);
-    html += `<button class="row" data-tab="${esc(tab.id)}">${dot(tab.activity)}
-      <div class="grow"><div class="title">${esc(tab.title)}</div>
-      <div class="meta">${status} · ${esc(tab.folder)} · ${esc(tab.account)}</div></div>
-      <span class="chev">&rsaquo;</span></button>`;
-  }
+function workingFor(since) {
+  const m = Math.max(0, Math.floor((Date.now() / 1000 - since) / 60));
+  if (m < 1) return 'working';
+  return m < 60 ? `working ${m} min` : `working ${Math.floor(m / 60)} hr ${m % 60} min`;
+}
 
-  html += '<div class="group">Projects</div>';
+function matchesQuery(...texts) {
+  if (!query) return true;
+  const q = query.toLowerCase();
+  return texts.some((text) => (text || '').toLowerCase().includes(q));
+}
+
+function bucket(item) {
+  if (item.activity === 'needsInput' || item.activity === 'finished') return 'needs';
+  if (item.activity === 'busy' || item.activity === 'background') return 'working';
+  return 'recent';
+}
+
+function sessionRow(item) {
+  const open = item.activity && item.activity !== 'closed';
+  let status;
+  if (item.limit) status = `<span class="warn">${esc(limitShort(item.limit))}</span>`;
+  else if (bucket(item) === 'working' && item.workingSince) status = esc(workingFor(item.workingSince));
+  else status = `<span class="time">${esc(ago(item.last))}</span>`;
+  const parts = [esc(item.project), status];
+  if (open && item.account) parts.push(esc(item.account));
+  if (item.cursor) parts.push('Cursor');
+  const selected = chat && item.tab && chat.id === item.tab ? ' selected' : '';
+  const target = item.tab ? `data-tab="${esc(item.tab)}"` : `data-session="${esc(item.session)}"`;
+  return `<button class="row${selected}" ${target}>${open ? dot(item.activity) : '<span class="dot closed"></span>'}
+    <div class="grow"><div class="title">${esc(item.title || 'New session')}</div>
+    <div class="meta">${parts.join(' · ')}</div></div><span class="chev">&rsaquo;</span></button>`;
+}
+
+function renderSessions() {
+  const groups = { needs: [], working: [], recent: [] };
+  for (const item of state.sessions || []) {
+    if (matchesQuery(item.title, item.project)) groups[bucket(item)].push(item);
+  }
+  groups.recent.sort((a, b) => (b.last || 0) - (a.last || 0));
+  let html = '';
+  for (const [key, label] of [['needs', 'Needs you'], ['working', 'Working'], ['recent', 'Recent']]) {
+    if (!groups[key].length) continue;
+    html += `<div class="group">${label}<span class="count">${groups[key].length}</span></div>`;
+    html += groups[key].map(sessionRow).join('');
+  }
+  return html || `<div class="empty">${query ? 'No session matches.' : 'No sessions yet. Start one with +.'}</div>`;
+}
+
+function renderProjects() {
+  const open = new Map((state.sessions || []).filter((i) => i.tab && i.session).map((i) => [i.session, i]));
+  let html = '';
   for (const project of projects || []) {
-    const open = expanded.has(project.path);
-    html += `<button class="row${open ? ' open' : ''}" data-project="${esc(project.path)}">
+    const sessions = project.sessions.filter((session) => matchesQuery(project.name, session.title));
+    if (!sessions.length && !matchesQuery(project.name)) continue;
+    const unfold = expanded.has(project.path) || (query && sessions.length);
+    html += `<button class="row${unfold ? ' open' : ''}" data-project="${esc(project.path)}">
       <div class="grow"><div class="title">${esc(project.name)}</div>
-      <div class="meta">${esc(ago(project.last))}</div></div><span class="chev">&rsaquo;</span></button>`;
-    if (!open) continue;
+      <div class="meta"><span class="time">${esc(ago(project.last))}</span></div></div><span class="chev">&rsaquo;</span></button>`;
+    if (!unfold) continue;
     html += `<div class="sessions"><button class="row new" data-new="${esc(project.path)}">+ New session</button>`;
-    for (const session of project.sessions) {
-      html += `<button class="row" data-session="${esc(session.id)}">
+    for (const session of sessions) {
+      const live = open.get(session.id);
+      const target = live ? `data-tab="${esc(live.tab)}"` : `data-session="${esc(session.id)}"`;
+      html += `<button class="row" ${target}>${live ? dot(live.activity) : '<span class="dot closed"></span>'}
         <div class="grow"><div class="title">${esc(session.title)}</div>
-        <div class="meta">${esc(ago(session.last))}${session.cursor ? ' · Cursor' : ''}</div></div>
-        ${session.open ? '<span class="badge">open</span>' : ''}</button>`;
+        <div class="meta"><span class="time">${esc(ago(session.last))}</span>${session.cursor ? ' · Cursor' : ''}</div></div></button>`;
     }
     html += '</div>';
   }
+  return html || '<div class="empty">No project matches.</div>';
+}
+
+function renderHome() {
+  if (!state) return;
+  $('#mac').textContent = state.mac ? `on ${state.mac}` : '';
+  const active = state.accounts.find((a) => a.active);
+  // The numbers first: they are what a glance is for, and a long name gets cut.
+  $('#accountChip').textContent = `${percent(active?.session)} · ${percent(active?.week)} · ${accountShort(active)}`;
+  for (const button of $('#mode').children) button.classList.toggle('on', button.dataset.mode === mode);
   const list = $('#homeList');
   const scroll = list.scrollTop;
-  list.innerHTML = html;
+  list.innerHTML = mode === 'projects' ? renderProjects() : renderSessions();
   list.scrollTop = scroll;
 }
+
+$('#search').addEventListener('input', (event) => { query = event.target.value.trim(); renderHome(); });
+$('#mode').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-mode]');
+  if (!button) return;
+  mode = button.dataset.mode;
+  localStorage.setItem('claudehub-mode', mode);
+  renderHome();
+});
+
+// ---------- New session: pick a project
+
+function renderNewList() {
+  const q = $('#newSearch').value.trim().toLowerCase();
+  $('#newList').innerHTML = (projects || [])
+    .filter((project) => !q || project.name.toLowerCase().includes(q))
+    .map((project) => `<button class="row" data-new="${esc(project.path)}">
+      <div class="grow"><div class="title">${esc(project.name)}</div>
+      <div class="meta"><span class="time">${esc(ago(project.last))}</span></div></div>
+      <span class="chev">+</span></button>`).join('') || '<div class="empty">No project matches.</div>';
+}
+$('#newBtn').addEventListener('click', async () => {
+  try {
+    if (!projects) { projects = await api('/api/projects'); projectsAt = Date.now(); }
+  } catch (error) { return; }
+  $('#newSearch').value = '';
+  renderNewList();
+  $('#newSheet').hidden = false;
+});
+$('#newSearch').addEventListener('input', renderNewList);
+$('#newClose').addEventListener('click', () => { $('#newSheet').hidden = true; });
+$('#newSheet').addEventListener('click', async (event) => {
+  if (event.target.id === 'newSheet') { $('#newSheet').hidden = true; return; }
+  const row = event.target.closest('[data-new]');
+  if (!row) return;
+  try {
+    const { id } = await api('/api/new', { cwd: row.dataset.new });
+    $('#newSheet').hidden = true;
+    projectsAt = 0;
+    openChat(id);
+  } catch (error) { if (error.status !== 401) toast(error.message); }
+});
 
 $('#homeList').addEventListener('click', async (event) => {
   const row = event.target.closest('button');
@@ -521,8 +713,13 @@ function openChat(id) {
   const input = $('#input');
   input.value = localStorage.getItem('claudehub-draft:' + id) || '';
   autosize();
-  if (history.state?.tab !== id) history.pushState({ tab: id }, '');
+  attachments = [];
+  renderAttachments();
+  $('#slash').hidden = true;
+  $('#jump').hidden = true;
+  if (!isWide() && history.state?.tab !== id) history.pushState({ tab: id }, '');
   show('chat');
+  if (isWide()) renderHome();
   tick();
 }
 
@@ -545,7 +742,10 @@ async function pollChat() {
   try {
     data = await api(`/api/tab?id=${encodeURIComponent(id)}&from=${chat.next}`);
   } catch (error) {
-    if (error.status === 404 && chat?.id === id) { toast(error.message); history.back(); }
+    if (error.status === 410 && chat?.id === id) {
+      toast(error.message);
+      if (history.state?.tab) history.back(); else leaveChat();
+    }
     return;
   }
   if (!chat || chat.id !== id) return;
@@ -564,21 +764,49 @@ async function pollChat() {
   chat.first = false;
 }
 
+// "14:05", or "14:05 · 11 Dec" for another day.
+function clock(iso) {
+  const when = new Date(iso);
+  if (Number.isNaN(when.getTime())) return '';
+  const time = when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return when.toDateString() === new Date().toDateString()
+    ? time : `${time} · ${when.toLocaleDateString([], { day: 'numeric', month: 'short' })}`;
+}
+
+// A run of tool calls folds into one line — "6 tools · Bash, Read, Edit" —
+// that opens to show each of them. One that failed keeps the line red.
+function addTool(box, entry) {
+  let group = box.lastElementChild;
+  if (!group || group.tagName !== 'DETAILS') {
+    group = document.createElement('details');
+    group.className = 'tools';
+    group.innerHTML = '<summary></summary>';
+    group._names = [];
+    group._count = 0;
+    group._errors = 0;
+    box.appendChild(group);
+  }
+  group.insertAdjacentHTML('beforeend',
+    `<div class="tool${entry.error ? ' error' : ''}"><b>${esc(entry.tool)}</b> ${esc(entry.text)}</div>`);
+  group._count += 1;
+  if (entry.error) group._errors += 1;
+  if (!group._names.includes(entry.tool)) group._names.push(entry.tool);
+  const summary = group.firstElementChild;
+  summary.classList.toggle('error', group._errors > 0);
+  const what = group._count === 1
+    ? `${esc(entry.tool)} ${esc(entry.text)}`
+    : `${group._count} tools · ${esc(group._names.slice(0, 4).join(', '))}${group._names.length > 4 ? '…' : ''}`;
+  summary.innerHTML = what + (group._errors ? ` · ${group._errors} failed` : '');
+}
+
 function appendEntries(box, entries) {
   for (const entry of entries) {
-    if (entry.role === 'tool') {
-      let group = box.lastElementChild;
-      if (!group || !group.classList.contains('tools')) {
-        group = document.createElement('div');
-        group.className = 'tools';
-        box.appendChild(group);
-      }
-      group.insertAdjacentHTML('beforeend',
-        `<div class="tool${entry.error ? ' error' : ''}"><b>${esc(entry.tool)}</b> ${esc(entry.text)}</div>`);
-      continue;
-    }
+    if (entry.role === 'tool') { addTool(box, entry); continue; }
     let html = '';
-    if (entry.role === 'user') html = `<div class="msg user"><div class="bubble">${esc(entry.text)}</div></div>`;
+    if (entry.role === 'user') {
+      html = `<div class="msg user"><div class="bubble">${esc(entry.text)}</div></div>`
+        + (entry.ts ? `<div class="when">${esc(clock(entry.ts))}</div>` : '');
+    }
     else if (entry.role === 'assistant') html = `<div class="msg assistant">${markdown(entry.text)}</div>`;
     else html = `<div class="note">${esc(entry.text)}</div>`;
     box.insertAdjacentHTML('beforeend', html);
@@ -598,8 +826,11 @@ function renderChrome(data) {
   if (tab.limit) text = `<span class="warn">${esc(tab.limit)}</span>`;
   else if (tab.movingTo) text += ` · moves to ${esc(tab.movingTo)} when done`;
   const canStart = tab.activity === 'stopped' || tab.activity === 'dead';
+  const working = tab.activity === 'busy' || tab.activity === 'background';
+  chat.activity = tab.activity;
   $('#status').innerHTML = `${dot(tab.activity)}<div class="grow">${text}</div>`
-    + (canStart ? `<button class="start" id="startBtn">${tab.activity === 'dead' ? 'Restart' : 'Start'}</button>` : '');
+    + (canStart ? `<button class="start" id="startBtn">${tab.activity === 'dead' ? 'Restart' : 'Start'}</button>` : '')
+    + (working ? '<button class="stop" id="stopBtn" title="Esc on the Mac">Stop</button>' : '');
   $('#sendBtn').disabled = canStart;
 
   const question = $('#question');
@@ -625,6 +856,7 @@ function renderChrome(data) {
 }
 
 $('#status').addEventListener('click', async (event) => {
+  if (event.target.id === 'stopBtn') return press('esc');
   if (event.target.id !== 'startBtn' || !chat) return;
   try { await api('/api/start', { id: chat.id }); toast('Starting…'); } catch (error) { toast(error.message); }
 });
@@ -649,6 +881,15 @@ $('#keysBtn').addEventListener('click', () => {
   const keys = $('#keys');
   keys.hidden = !keys.hidden;
   $('#keysBtn').classList.toggle('on', !keys.hidden);
+});
+
+$('#messages').addEventListener('scroll', () => {
+  const box = $('#messages');
+  $('#jump').hidden = box.scrollHeight - box.scrollTop - box.clientHeight < 400;
+});
+$('#jump').addEventListener('click', () => {
+  const box = $('#messages');
+  box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
 });
 
 $('#screenBtn').addEventListener('click', () => { $('#screen').hidden = false; tick(); });
@@ -677,14 +918,23 @@ input.addEventListener('keydown', (event) => {
 $('#composer').addEventListener('submit', (event) => { event.preventDefault(); send(); });
 
 async function send(force = false) {
-  const text = input.value;
-  if (!text.trim() || !chat) return;
+  const typed = input.value.trim();
+  const files = attachments.map((a) => a.path);
+  if ((!typed && !files.length) || !chat) return;
+  // Paths on lines of their own after the message: Claude opens them.
+  const text = [typed, ...files].filter(Boolean).join(typed && files.length ? '\n\n' : '\n');
   const button = $('#sendBtn');
   button.disabled = true;
   try {
     await api('/api/send', { id: chat.id, text, force });
+    if (chat.activity === 'busy' || chat.activity === 'background') {
+      toast('Queued. Claude reads it when this turn is done.');
+    }
     input.value = '';
     autosize();
+    attachments = [];
+    renderAttachments();
+    $('#slash').hidden = true;
     localStorage.removeItem('claudehub-draft:' + chat.id);
     setTimeout(tick, 400);
   } catch (error) {
@@ -730,7 +980,54 @@ $('#loginCode').addEventListener('input', (event) => {
   if (event.target.value.replace(/\D/g, '').length === 6) $('#loginForm').requestSubmit();
 });
 
-// ---------- Uploads: the file is kept on the Mac and its path goes in the message
+// ---------- Uploads: the file is kept on the Mac and its path goes along with the message
+
+let attachments = [];   // { name, path, preview }
+function renderAttachments() {
+  const box = $('#attachments');
+  box.hidden = !attachments.length;
+  box.innerHTML = attachments.map((a, index) => `<div class="attachment">
+    ${a.preview ? `<img src="${a.preview}" alt="">` : '<span aria-hidden="true">&#128196;</span>'}
+    <span>${esc(a.name)}</span><button type="button" data-remove="${index}" aria-label="Remove">&times;</button></div>`).join('');
+}
+$('#attachments').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-remove]');
+  if (!button) return;
+  const [removed] = attachments.splice(Number(button.dataset.remove), 1);
+  if (removed?.preview) URL.revokeObjectURL(removed.preview);
+  renderAttachments();
+});
+
+// ---------- Slash commands: suggestions while the message starts with /
+
+const COMMANDS = [
+  ['/compact', 'Shrink the conversation to free context'],
+  ['/clear', 'Start fresh in this session'],
+  ['/context', 'How much context is left'],
+  ['/model', 'Pick the model'],
+  ['/usage', 'Limits on this account'],
+  ['/status', 'Account and version'],
+  ['/review', 'Review the current changes'],
+  ['/init', 'Write a CLAUDE.md for this project'],
+];
+function renderSlash() {
+  const value = input.value;
+  const box = $('#slash');
+  if (!/^\/\S*$/.test(value)) { box.hidden = true; return; }
+  const matches = COMMANDS.filter(([name]) => name.startsWith(value.toLowerCase()));
+  box.hidden = !matches.length || matches.some(([name]) => name === value);
+  box.innerHTML = matches.map(([name, help]) =>
+    `<button type="button" data-command="${name}"><b>${name}</b><span>${esc(help)}</span></button>`).join('');
+}
+$('#slash').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-command]');
+  if (!button) return;
+  input.value = button.dataset.command;
+  $('#slash').hidden = true;
+  autosize();
+  input.focus();
+});
+input.addEventListener('input', renderSlash);
 
 $('#attachBtn').addEventListener('click', () => $('#fileInput').click());
 $('#fileInput').addEventListener('change', async (event) => {
@@ -747,11 +1044,12 @@ $('#fileInput').addEventListener('change', async (event) => {
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || `Upload failed (${response.status})`);
-      const input = $('#input');
-      input.value = (input.value.trim() ? input.value.replace(/\s*$/, ' ') : '') + data.path + ' ';
-      autosize();
-      if (chat) localStorage.setItem('claudehub-draft:' + chat.id, input.value);
-      toast(`${data.name} is on the Mac. Its path is in your message.`);
+      attachments.push({
+        name: data.name, path: data.path,
+        preview: file.type.startsWith('image/') ? URL.createObjectURL(file) : null,
+      });
+      renderAttachments();
+      $('#toast').hidden = true;
     } catch (error) {
       toast(error.message);
     }

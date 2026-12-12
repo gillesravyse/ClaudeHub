@@ -758,6 +758,9 @@ final class TerminalManager: NSObject, ObservableObject {
     /// When a session last stopped working, for "finished 3 min ago".
     func finishedAt(_ tabID: String) -> Date? { finishedAt[tabID] }
 
+    /// Since when a session has been working, for "working 4 min".
+    func workingSince(of tabID: String) -> Date? { busySince[tabID] }
+
     /// Tells you an answer arrived while you were in another app.
     ///
     /// Only for work that took long enough to walk away from — a reply that
