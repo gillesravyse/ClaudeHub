@@ -4,14 +4,33 @@ import AppKit
 /// uses. Runs on the main queue, like everything that touches them.
 enum RemoteAPI {
     static func respond(to request: HTTPRequest, remote: RemoteAccess) -> HTTPResponse {
-        switch (request.method, request.path) {
-        case ("GET", "/"), ("GET", "/index.html"): return page()
-        case ("GET", "/manifest.webmanifest"): return manifest()
-        case ("GET", "/icon.png"): return icon()
-        case ("GET", "/sw.js"): return serviceWorker()
-        default: break
+        // A device link, /p/<pairing code>: the page, plus a cookie so the
+        // rest of the app loads for this device. A wrong code is a 404 that
+        // counts towards the lockout.
+        if request.method == "GET", request.path.hasPrefix("/p/") {
+            let code = String(request.path.dropFirst(3))
+            guard remote.isPaired(request, code: code) else { return .notFound }
+            var response = page()
+            response.headers["Set-Cookie"] = "ch_device=\(code); Path=/; Max-Age=31536000; HttpOnly; "
+                + "SameSite=Strict" + (RemoteAccess.isBridge(request) ? "; Secure" : "")
+            return response
         }
-        guard request.path.hasPrefix("/api/") else { return .error("Not found", status: 404) }
+        let staticFiles: Set<String> = ["/", "/index.html", "/manifest.webmanifest", "/icon.png", "/sw.js"]
+        if request.method == "GET", staticFiles.contains(request.path) {
+            // Behind the bridge, nothing shows without the device's cookie.
+            if RemoteAccess.isBridge(request),
+               !remote.isPaired(request, code: RemoteAccess.cookie("ch_device", in: request)) {
+                return .notFound
+            }
+            switch request.path {
+            case "/manifest.webmanifest": return manifest()
+            case "/icon.png": return icon()
+            case "/sw.js": return serviceWorker()
+            default: return page()
+            }
+        }
+        guard request.path.hasPrefix("/api/") else { return .notFound }
+        if request.method == "POST", request.path == "/api/login" { return signIn(request, remote: remote) }
         if let refusal = remote.authorize(request) { return refusal }
         guard let store = remote.store, let tabs = remote.tabs, let accounts = remote.accounts else {
             return .error("ClaudeHub has no window open on the Mac.", status: 503)
@@ -31,7 +50,8 @@ enum RemoteAPI {
         case ("GET", "/api/push/key"): return .json(["key": RemotePush.shared.publicKey])
         case ("POST", "/api/push/subscribe"): return subscribe(request)
         case ("POST", "/api/push/unsubscribe"): return unsubscribe(request)
-        default: return .error("Not found", status: 404)
+        case ("POST", "/api/upload"): return upload(models, request)
+        default: return .notFound
         }
     }
 
@@ -331,6 +351,60 @@ enum RemoteAPI {
         // busy ones once they are done.
         if m.accounts.activeProfile != profile { m.accounts.setActive(profile) }
         return .json(state(m))
+    }
+
+    // MARK: - Signing in
+
+    /// A paired device trading a code from the authenticator for a session.
+    private static func signIn(_ request: HTTPRequest, remote: RemoteAccess) -> HTTPResponse {
+        if let refusal = remote.authorize(request, signingIn: true) { return refusal }
+        guard RemoteLogin.shared.isEnabled else { return .json(["session": ""]) }
+        guard let code = request.json["code"] as? String,
+              let session = remote.signIn(request, code: code) else {
+            return .error("That code is not right, or it was already used. Wait for the next one.",
+                          status: 401, extra: ["code": "badcode"])
+        }
+        return .json(["session": session])
+    }
+
+    // MARK: - Uploads
+
+    /// A file from the device, kept on this Mac; the answer is its path, which
+    /// the web app puts in the message so Claude can open it.
+    private static func upload(_ m: Models, _ request: HTTPRequest) -> HTTPResponse {
+        guard !request.body.isEmpty else { return .error("The file is empty.", status: 400) }
+        let raw = request.headers["x-file-name"].flatMap { $0.removingPercentEncoding } ?? "upload"
+        let name = safeFileName(raw)
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        let fm = FileManager.default
+        let folder = fm.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Caches/ClaudeHub/uploads/\(formatter.string(from: Date()))")
+        do {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            var file = folder.appendingPathComponent(name)
+            var n = 1
+            let stem = (name as NSString).deletingPathExtension
+            let ext = (name as NSString).pathExtension
+            while fm.fileExists(atPath: file.path) {
+                n += 1
+                file = folder.appendingPathComponent(ext.isEmpty ? "\(stem)-\(n)" : "\(stem)-\(n).\(ext)")
+            }
+            try request.body.write(to: file)
+            return .json(["path": file.path, "name": file.lastPathComponent, "bytes": request.body.count])
+        } catch {
+            return .error("Could not save the file on the Mac: \(error.localizedDescription)", status: 500)
+        }
+    }
+
+    /// Letters, digits, dot, dash and underscore; no folders, no hidden files.
+    private static func safeFileName(_ raw: String) -> String {
+        let base = (raw as NSString).lastPathComponent
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: ".-_"))
+        var cleaned = String(base.unicodeScalars.map { allowed.contains($0) ? Character($0) : "-" })
+        while cleaned.hasPrefix(".") { cleaned.removeFirst() }
+        if cleaned.count > 80 { cleaned = String(cleaned.suffix(80)) }
+        return cleaned.isEmpty ? "upload" : cleaned
     }
 
     // MARK: - Notifications

@@ -174,6 +174,13 @@ textarea:focus { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)
 .plain { display: block; width: 100%; margin-top: 14px; padding: 12px; border-radius: 12px; background: var(--card); font-weight: 500; }
 
 .pair { margin: auto; padding: 30px; text-align: center; max-width: 420px; }
+.login-code {
+  font: 600 28px/1 var(--mono); letter-spacing: .3em; text-align: center; width: 100%; max-width: 260px;
+  padding: 12px; margin: 18px 0 12px; border-radius: 14px; border: 1px solid var(--line);
+  background: var(--card); color: var(--fg); outline: none;
+}
+.login-code:focus { border-color: var(--accent); }
+.primary { padding: 12px 22px; border-radius: 12px; background: var(--accent); color: #fff; font-weight: 600; }
 .pair .logo { font-size: 44px; color: var(--accent); }
 .pair p { color: var(--muted); }
 
@@ -193,6 +200,17 @@ textarea:focus { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)
     <h1>Pair with ClaudeHub</h1>
     <p>On your Mac, open ClaudeHub, choose Claude &rarr; Remote Access&hellip;, turn it on, and scan the code with this phone's camera.</p>
   </div>
+</section>
+
+<section id="login" hidden>
+  <form class="pair" id="loginForm">
+    <div class="logo">&#9680;</div>
+    <h1>Enter your code</h1>
+    <p>The six digits your authenticator shows for ClaudeHub. This device then stays signed in for 30 days.</p>
+    <input class="login-code" id="loginCode" inputmode="numeric" autocomplete="one-time-code"
+           maxlength="6" pattern="[0-9]*" placeholder="······" aria-label="Code">
+    <div><button class="primary" id="loginBtn">Sign In</button></div>
+  </form>
 </section>
 
 <section id="home" hidden>
@@ -229,6 +247,11 @@ textarea:focus { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)
   </div>
   <form class="composer" id="composer">
     <button type="button" class="icon" id="keysBtn" aria-label="Keys" title="Keys">&#9000;</button>
+    <button type="button" class="icon" id="attachBtn" aria-label="Attach a file" title="Attach a file">
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+           stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+    </button>
+    <input type="file" id="fileInput" multiple hidden>
     <textarea id="input" rows="1" placeholder="Message Claude" autocomplete="off" autocapitalize="sentences"></textarea>
     <button class="send" id="sendBtn" aria-label="Send">&uarr;</button>
   </form>
@@ -263,7 +286,8 @@ let code = null;
 // A tapped notification opens the app at "#tab=<id>".
 let openOnStart = null;
 {
-  const match = location.hash.match(/pair=([A-Za-z0-9_-]+)/);
+  // A device link is /p/<code>; older ones carried it as #pair=<code>.
+  const match = location.pathname.match(/^\/p\/([A-Za-z0-9_-]+)/) || location.hash.match(/pair=([A-Za-z0-9_-]+)/);
   if (match) { code = match[1]; localStorage.setItem('claudehub-code', code); }
   else code = localStorage.getItem('claudehub-code');
   const tab = location.hash.match(/tab=([^&]+)/);
@@ -303,8 +327,15 @@ function toast(text) {
   toastTimer = setTimeout(() => { el.hidden = true; }, 3200);
 }
 
+function authHeaders() {
+  return {
+    'X-ClaudeHub-Code': code || '',
+    'X-ClaudeHub-Session': localStorage.getItem('claudehub-session') || '',
+  };
+}
+
 async function api(path, body) {
-  const init = { headers: { 'X-ClaudeHub-Code': code || '' }, cache: 'no-store' };
+  const init = { headers: authHeaders(), cache: 'no-store' };
   if (body !== undefined) {
     init.method = 'POST';
     init.headers['Content-Type'] = 'application/json';
@@ -314,7 +345,10 @@ async function api(path, body) {
   try { response = await fetch(path, init); } catch (error) { $('#offline').hidden = false; throw error; }
   $('#offline').hidden = true;
   const data = await response.json().catch(() => ({}));
-  if (response.status === 401) { show('pair'); }
+  if (response.status === 401 && data.code === 'login') show('login');
+  else if (response.status === 401 && data.code !== 'badcode') show('pair');
+  // Behind the public bridge, a device it does not know gets a bare 404.
+  else if (response.status === 404 && !data.error) show('pair');
   if (!response.ok) {
     const error = new Error(data.error || `Error ${response.status}`);
     error.status = response.status;
@@ -336,12 +370,13 @@ let timer = null;
 
 function show(name) {
   view = name;
-  for (const id of ['pair', 'home', 'chat']) $('#' + id).hidden = id !== name;
+  for (const id of ['pair', 'login', 'home', 'chat']) $('#' + id).hidden = id !== name;
+  if (name === 'login') setTimeout(() => $('#loginCode').focus(), 50);
 }
 
 async function tick() {
   clearTimeout(timer);
-  if (document.hidden || view === 'pair') return;
+  if (document.hidden || view === 'pair' || view === 'login') return;
   try {
     if (view === 'chat') await pollChat(); else await loadHome();
   } catch (error) { /* shown by api() */ }
@@ -667,6 +702,62 @@ async function send(force = false) {
     button.disabled = false;
   }
 }
+
+// ---------- Two-step login
+
+$('#loginForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const input = $('#loginCode');
+  const digits = input.value.replace(/\D/g, '');
+  if (digits.length !== 6) return toast('The code has six digits.');
+  $('#loginBtn').disabled = true;
+  try {
+    const { session } = await api('/api/login', { code: digits });
+    localStorage.setItem('claudehub-session', session || '');
+    input.value = '';
+    show('home');
+    tick();
+    refreshBell();
+  } catch (error) {
+    input.value = '';
+    if (error.status === 429) toast('Too many wrong codes. Try again in ten minutes.');
+    else if (error.data?.code === 'badcode') toast(error.message);
+  } finally {
+    $('#loginBtn').disabled = false;
+  }
+});
+$('#loginCode').addEventListener('input', (event) => {
+  if (event.target.value.replace(/\D/g, '').length === 6) $('#loginForm').requestSubmit();
+});
+
+// ---------- Uploads: the file is kept on the Mac and its path goes in the message
+
+$('#attachBtn').addEventListener('click', () => $('#fileInput').click());
+$('#fileInput').addEventListener('change', async (event) => {
+  const files = [...event.target.files];
+  event.target.value = '';
+  for (const file of files) {
+    toast(`Uploading ${file.name}…`);
+    try {
+      const response = await fetch('/api/upload', {
+        method: 'POST',
+        headers: { ...authHeaders(), 'X-File-Name': encodeURIComponent(file.name),
+                   'Content-Type': file.type || 'application/octet-stream' },
+        body: file,
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || `Upload failed (${response.status})`);
+      const input = $('#input');
+      input.value = (input.value.trim() ? input.value.replace(/\s*$/, ' ') : '') + data.path + ' ';
+      autosize();
+      if (chat) localStorage.setItem('claudehub-draft:' + chat.id, input.value);
+      toast(`${data.name} is on the Mac. Its path is in your message.`);
+    } catch (error) {
+      toast(error.message);
+    }
+  }
+  $('#input').focus();
+});
 
 // ---------- Notifications (Web Push; needs HTTPS and, on an iPhone, the Home Screen app)
 

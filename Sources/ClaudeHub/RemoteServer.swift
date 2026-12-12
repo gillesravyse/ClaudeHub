@@ -29,6 +29,10 @@ struct HTTPResponse {
         return HTTPResponse(status: status, contentType: "application/json; charset=utf-8", body: data)
     }
 
+    /// What a host that does not exist answers: nothing to tell it apart.
+    static let notFound = HTTPResponse(status: 404, contentType: "text/plain; charset=utf-8",
+                                       body: Data("Not Found".utf8))
+
     static func error(_ message: String, status: Int, extra: [String: Any] = [:]) -> HTTPResponse {
         var value = extra
         value["error"] = message
@@ -48,7 +52,8 @@ final class RemoteServer {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "ClaudeHub.RemoteServer")
     private let handler: Handler
-    private static let maxRequest = 1 << 20
+    /// Room for a photo or a PDF sent from a phone.
+    private static let maxRequest = 32 << 20
     /// A connection that has not sent a whole request by then is not going to.
     private static let requestTimeout: TimeInterval = 30
 
@@ -173,9 +178,11 @@ final class RemoteServer {
         case 200: return "OK"
         case 400: return "Bad Request"
         case 401: return "Unauthorized"
+        case 403: return "Forbidden"
         case 404: return "Not Found"
         case 409: return "Conflict"
         case 413: return "Payload Too Large"
+        case 500: return "Internal Server Error"
         case 429: return "Too Many Requests"
         case 503: return "Service Unavailable"
         default: return "Error"
