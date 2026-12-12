@@ -42,6 +42,10 @@ struct RemoteAccessView: View {
                 pairing
                 Toggle("Keep this Mac awake while remote access is on", isOn: $remote.keepAwake)
                     .help("Stops idle sleep. Closing the lid still sleeps the Mac unless a display is connected.")
+                Toggle("Also allow this network, over plain HTTP", isOn: $remote.allowLocalNetwork)
+                    .help("Off: only this Mac, Tailscale and the bridge. On someone else's Wi-Fi, plain HTTP shows "
+                          + "the pairing code and the session to anyone listening.")
+                    .onChange(of: remote.allowLocalNetwork) { _, _ in reload() }
                 Divider()
                 twoStep
                 publicBridge

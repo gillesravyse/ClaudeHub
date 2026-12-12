@@ -10,7 +10,7 @@
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#1e1e1e" media="(prefers-color-scheme: dark)">
 <link rel="apple-touch-icon" href="/icon.png">
-<link rel="manifest" href="/manifest.webmanifest">
+<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
 <title>ClaudeHub</title>
 <style>
 :root {
@@ -369,8 +369,9 @@ let code = null;
 // A tapped notification opens the app at "#tab=<id>".
 let openOnStart = null;
 {
-  // A device link is /p/<code>; older ones carried it as #pair=<code>.
-  const match = location.pathname.match(/^\/p\/([A-Za-z0-9_-]+)/) || location.hash.match(/pair=([A-Za-z0-9_-]+)/);
+  // A device link is /p/<code>. The server checked it before sending this
+  // page, so a made-up link never gets to overwrite the stored code.
+  const match = location.pathname.match(/^\/p\/([A-Za-z0-9_-]+)/);
   if (match) { code = match[1]; localStorage.setItem('claudehub-code', code); }
   else code = localStorage.getItem('claudehub-code');
   const tab = location.hash.match(/tab=([^&]+)/);
@@ -741,7 +742,10 @@ async function pollChat() {
   try {
     data = await api(`/api/tab?id=${encodeURIComponent(id)}&from=${chat.next}`);
   } catch (error) {
-    if (error.status === 404 && chat?.id === id) { toast(error.message); history.back(); }
+    if (error.status === 410 && chat?.id === id) {
+      toast(error.message);
+      if (history.state?.tab) history.back(); else leaveChat();
+    }
     return;
   }
   if (!chat || chat.id !== id) return;

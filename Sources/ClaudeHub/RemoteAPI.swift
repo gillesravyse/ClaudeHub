@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 
 /// What the remote web app can ask, answered from the same models the window
 /// uses. Runs on the main queue, like everything that touches them.
@@ -11,15 +12,18 @@ enum RemoteAPI {
             let code = String(request.path.dropFirst(3))
             guard remote.isPaired(request, code: code) else { return .notFound }
             var response = page()
-            response.headers["Set-Cookie"] = "ch_device=\(code); Path=/; Max-Age=31536000; HttpOnly; "
-                + "SameSite=Strict" + (RemoteAccess.isBridge(request) ? "; Secure" : "")
+            // On the bridge, __Host-: Secure, this host only, so no other
+            // site under the same domain can set it in its place.
+            response.headers["Set-Cookie"] = RemoteAccess.isBridge(request)
+                ? "__Host-ch_device=\(code); Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=Strict"
+                : "ch_device=\(code); Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict"
             return response
         }
         let staticFiles: Set<String> = ["/", "/index.html", "/manifest.webmanifest", "/icon.png", "/sw.js"]
         if request.method == "GET", staticFiles.contains(request.path) {
             // Behind the bridge, nothing shows without the device's cookie.
             if RemoteAccess.isBridge(request),
-               !remote.isPaired(request, code: RemoteAccess.cookie("ch_device", in: request)) {
+               !remote.isPaired(request, code: RemoteAccess.cookie("__Host-ch_device", in: request)) {
                 return .notFound
             }
             switch request.path {
@@ -30,6 +34,12 @@ enum RemoteAPI {
             }
         }
         guard request.path.hasPrefix("/api/") else { return .notFound }
+        // Only JSON: a form or a text/plain POST from another page, which
+        // needs no permission to send, is refused before it is read.
+        if request.method == "POST", request.path != "/api/upload",
+           !(request.headers["content-type"] ?? "").lowercased().hasPrefix("application/json") {
+            return RemoteAccess.isBridge(request) ? .notFound : .error("Expected JSON.", status: 415)
+        }
         if request.method == "POST", request.path == "/api/login" { return signIn(request, remote: remote) }
         if let refusal = remote.authorize(request) { return refusal }
         guard let store = remote.store, let tabs = remote.tabs, let accounts = remote.accounts else {
@@ -253,7 +263,7 @@ enum RemoteAPI {
 
     private static func tabDetail(_ m: Models, _ request: HTTPRequest) -> HTTPResponse {
         guard let tab = tab(m, request.query["id"]) else {
-            return .error("This session is no longer open on the Mac.", status: 404)
+            return .error("This session is no longer open on the Mac.", status: 410)
         }
         let manager = TerminalManager.shared
         // Looking at it here is looking at it.
@@ -308,7 +318,7 @@ enum RemoteAPI {
     private static func send(_ m: Models, _ request: HTTPRequest) -> HTTPResponse {
         let body = request.json
         guard let tab = tab(m, body["id"] as? String) else {
-            return .error("This session is no longer open on the Mac.", status: 404)
+            return .error("This session is no longer open on the Mac.", status: 410)
         }
         guard let text = body["text"] as? String,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -329,10 +339,23 @@ enum RemoteAPI {
             return .error("There is unsent text in this session on the Mac.", status: 409,
                           extra: ["code": "draft", "draft": draft])
         }
-        guard manager.submit(text, to: tab.id) else {
+        guard manager.submit(typedText(text), to: tab.id) else {
             return .error("The session did not take it.", status: 409)
         }
         return .json(["ok": true])
+    }
+
+    /// What a message may put into the terminal: text, line breaks and tabs.
+    /// Escape and the other control characters would act as keystrokes — end
+    /// the paste, switch modes — rather than be read as part of the message.
+    private static func typedText(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.filter { scalar in
+            switch scalar.value {
+            case 0x09, 0x0A: return true
+            case 0x00...0x1F, 0x7F, 0x80...0x9F: return false
+            default: return true
+            }
+        }))
     }
 
     private static let keys: [String: String] = [
@@ -345,7 +368,7 @@ enum RemoteAPI {
     private static func key(_ m: Models, _ request: HTTPRequest) -> HTTPResponse {
         let body = request.json
         guard let tab = tab(m, body["id"] as? String) else {
-            return .error("This session is no longer open on the Mac.", status: 404)
+            return .error("This session is no longer open on the Mac.", status: 410)
         }
         guard let name = body["key"] as? String, let sequence = keys[name] else {
             return .error("Unknown key.", status: 400)
@@ -361,7 +384,7 @@ enum RemoteAPI {
     private static func open(_ m: Models, _ request: HTTPRequest) -> HTTPResponse {
         guard let id = request.json["session"] as? String,
               let session = m.store.projects.lazy.flatMap(\.sessions).first(where: { $0.id == id }) else {
-            return .error("That session is gone.", status: 404)
+            return .error("That session is gone.", status: 410)
         }
         m.tabs.openSession(session)
         guard let tab = m.tabs.tab(forSessionID: id) else {
@@ -378,7 +401,7 @@ enum RemoteAPI {
         guard let cwd = request.json["cwd"] as? String,
               m.store.projects.contains(where: { $0.path == cwd }),
               FileManager.default.fileExists(atPath: cwd) else {
-            return .error("That folder is not one of your projects.", status: 404)
+            return .error("That folder is not one of your projects.", status: 410)
         }
         m.tabs.openNewSession(cwd: cwd)
         guard let tab = m.tabs.activeTab, tab.cwd == cwd else {
@@ -393,7 +416,7 @@ enum RemoteAPI {
     /// whose process ended.
     private static func start(_ m: Models, _ request: HTTPRequest) -> HTTPResponse {
         guard let tab = tab(m, request.json["id"] as? String) else {
-            return .error("This session is no longer open on the Mac.", status: 404)
+            return .error("This session is no longer open on the Mac.", status: 410)
         }
         let manager = TerminalManager.shared
         if manager.isDead(tab.id) {
@@ -406,7 +429,7 @@ enum RemoteAPI {
     private static func switchAccount(_ m: Models, _ request: HTTPRequest) -> HTTPResponse {
         let profile = request.json["profile"] as? String
         if let profile, !m.accounts.tokenProfiles.contains(profile) {
-            return .error("No saved account by that name.", status: 404)
+            return .error("No saved account by that name.", status: 410)
         }
         // The same as picking it in the menu: every conversation moves, the
         // busy ones once they are done.
@@ -497,16 +520,31 @@ enum RemoteAPI {
     // MARK: - The page
 
     private static func page() -> HTTPResponse {
-        guard let data = resource("index.html") else {
+        guard let data = resource("index.html"), let html = String(data: data, encoding: .utf8) else {
             return HTTPResponse(status: 404, contentType: "text/plain; charset=utf-8",
                                 body: Data("The remote page is missing from this build.".utf8))
         }
         return HTTPResponse(
             status: 200, contentType: "text/html; charset=utf-8", body: data,
             headers: ["Content-Security-Policy":
-                        "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                        "default-src 'self'; script-src \(scriptHashes(html)); style-src 'unsafe-inline'; "
                         + "img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; "
+                        + "manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; "
                         + "frame-ancestors 'none'"])
+    }
+
+    /// The page's own inline script, by hash: nothing else may run, not even
+    /// a script some future bug lets into the page.
+    private static func scriptHashes(_ html: String) -> String {
+        var hashes: [String] = []
+        var rest = html[...]
+        while let open = rest.range(of: "<script>"),
+              let close = rest.range(of: "</script>", range: open.upperBound..<rest.endIndex) {
+            let digest = SHA256.hash(data: Data(rest[open.upperBound..<close.lowerBound].utf8))
+            hashes.append("'sha256-\(Data(digest).base64EncodedString())'")
+            rest = rest[close.upperBound...]
+        }
+        return hashes.isEmpty ? "'none'" : hashes.joined(separator: " ")
     }
 
     /// What shows the notification when a push arrives, and opens the

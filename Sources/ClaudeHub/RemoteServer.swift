@@ -52,8 +52,19 @@ final class RemoteServer {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "ClaudeHub.RemoteServer")
     private let handler: Handler
+    /// Whether the local network may connect, besides this Mac and Tailscale.
+    /// Plain HTTP there carries the pairing code and the session where anyone
+    /// on that network can read them, so it is off unless asked for. Set from
+    /// the main queue; a stale read for one connection does no harm.
+    var allowLocalNetwork = false
+    /// Open connections, counted on `queue`: past the cap, new ones are
+    /// dropped instead of each holding a buffer.
+    private var active = 0
     /// Room for a photo or a PDF sent from a phone.
-    private static let maxRequest = 32 << 20
+    private static let maxBody = 1 << 20
+    private static let maxUpload = 32 << 20
+    private static let maxHead = 64 * 1024
+    private static let maxConnections = 48
     /// A connection that has not sent a whole request by then is not going to.
     private static let requestTimeout: TimeInterval = 30
 
@@ -83,35 +94,51 @@ final class RemoteServer {
     }
 
     private func accept(_ connection: NWConnection) {
-        guard let client = Self.allowedClient(connection.endpoint) else {
+        guard active < Self.maxConnections,
+              let client = Self.allowedClient(connection.endpoint, localNetwork: allowLocalNetwork) else {
             connection.cancel()
             return
         }
+        active += 1
+        connection.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .failed: connection.cancel()
+            case .cancelled: self?.active -= 1
+            default: break
+            }
+        }
         connection.start(queue: queue)
         queue.asyncAfter(deadline: .now() + Self.requestTimeout) { connection.cancel() }
-        read(connection, client: client, buffer: Data())
+        read(connection, client: client, pending: Pending())
     }
 
-    private func read(_ connection: NWConnection, client: String, buffer: Data) {
+    /// The bytes of one request so far, in one place: passing a `Data` from
+    /// read to read copied all of it each time, so a big body cost the square
+    /// of its size.
+    private final class Pending {
+        var data = Data()
+        var reserved = false
+    }
+
+    private func read(_ connection: NWConnection, client: String, pending: Pending) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] data, _, isComplete, error in
             guard let self else { return connection.cancel() }
-            var buffer = buffer
-            if let data { buffer.append(data) }
-            guard buffer.count <= Self.maxRequest else {
-                return self.send(.error("Request too large", status: 413), on: connection)
-            }
-            switch Self.parse(buffer, client: client) {
+            if let data { pending.data.append(data) }
+            switch Self.parse(pending, client: client) {
             case .complete(let request):
                 self.handler(request) { response in
                     self.queue.async { self.send(response, on: connection) }
                 }
+            case .tooLarge(let upload):
+                self.send(upload ? .error("The file is too big: 32 MB at most.", status: 413) : .notFound,
+                          on: connection)
             case .invalid:
                 self.send(.error("Bad request", status: 400), on: connection)
             case .incomplete:
                 if isComplete || error != nil {
                     connection.cancel()
                 } else {
-                    self.read(connection, client: client, buffer: buffer)
+                    self.read(connection, client: client, pending: pending)
                 }
             }
         }
@@ -136,17 +163,30 @@ final class RemoteServer {
     private enum Parsed {
         case incomplete
         case invalid
+        /// Bigger than this kind of request may be; `upload` says which limit.
+        case tooLarge(upload: Bool)
         case complete(HTTPRequest)
     }
 
-    private static func parse(_ buffer: Data, client: String) -> Parsed {
-        guard let end = buffer.range(of: Data("\r\n\r\n".utf8)) else { return .incomplete }
-        guard let head = String(data: buffer.subdata(in: 0..<end.lowerBound), encoding: .utf8) else {
+    /// The head decides how much body to wait for, before any of it is kept:
+    /// only an upload may be large.
+    private static func parse(_ pending: Pending, client: String) -> Parsed {
+        let buffer = pending.data
+        guard let end = buffer.range(of: Data("\r\n\r\n".utf8)) else {
+            return buffer.count > maxHead ? .invalid : .incomplete
+        }
+        guard end.lowerBound <= maxHead,
+              let head = String(data: buffer.subdata(in: 0..<end.lowerBound), encoding: .utf8) else {
             return .invalid
         }
         var lines = head.components(separatedBy: "\r\n")
         let requestLine = lines.removeFirst().split(separator: " ")
         guard requestLine.count >= 2 else { return .invalid }
+        let method = requestLine[0].uppercased()
+        let target = String(requestLine[1])
+        // An origin-form target only: "//host/path" would be read as a host,
+        // and the path after it slip past rules written for the path.
+        guard target.hasPrefix("/"), !target.hasPrefix("//") else { return .invalid }
 
         var headers: [String: String] = [:]
         for line in lines {
@@ -154,18 +194,24 @@ final class RemoteServer {
             let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
             headers[name] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
         }
+        let components = URLComponents(string: target)
+        let path = components?.path ?? target
         let length = Int(headers["content-length"] ?? "0") ?? -1
-        guard length >= 0, length <= maxRequest else { return .invalid }
+        guard length >= 0 else { return .invalid }
+        let upload = method == "POST" && path == "/api/upload"
+        guard length <= (upload ? maxUpload : maxBody) else { return .tooLarge(upload: upload) }
         let bodyStart = end.upperBound
+        if !pending.reserved {
+            pending.data.reserveCapacity(bodyStart + length)
+            pending.reserved = true
+        }
         guard buffer.count - bodyStart >= length else { return .incomplete }
 
-        let target = String(requestLine[1])
-        let components = URLComponents(string: target)
         var query: [String: String] = [:]
         for item in components?.queryItems ?? [] { query[item.name] = item.value ?? "" }
         return .complete(HTTPRequest(
-            method: requestLine[0].uppercased(),
-            path: components?.path ?? target,
+            method: method,
+            path: path,
             query: query,
             headers: headers,
             body: buffer.subdata(in: bodyStart..<(bodyStart + length)),
@@ -191,28 +237,39 @@ final class RemoteServer {
 
     // MARK: - Who may connect
 
-    /// The client's address when it is one that cannot come from the open
-    /// internet, nil otherwise.
-    static func allowedClient(_ endpoint: NWEndpoint) -> String? {
+    /// The client's address when it may connect, nil otherwise: this Mac and
+    /// Tailscale always (WireGuard encrypts the way), the local network only
+    /// with `localNetwork`.
+    static func allowedClient(_ endpoint: NWEndpoint, localNetwork: Bool) -> String? {
         guard case let .hostPort(host, _) = endpoint else { return nil }
+        func v4(_ bytes: [UInt8]) -> Bool {
+            guard bytes.count == 4 else { return false }
+            return bytes[0] == 127 || isTailscale(v4: bytes) || (localNetwork && isPrivate(v4: bytes))
+        }
         switch host {
         case .ipv4(let address):
-            return isPrivate(v4: [UInt8](address.rawValue)) ? "\(address)" : nil
+            return v4([UInt8](address.rawValue)) ? "\(address)" : nil
         case .ipv6(let address):
             let bytes = [UInt8](address.rawValue)
             guard bytes.count == 16 else { return nil }
             // An IPv4 client on a dual-stack listener: ::ffff:a.b.c.d
             if bytes[0..<10].allSatisfy({ $0 == 0 }), bytes[10] == 0xff, bytes[11] == 0xff {
-                return isPrivate(v4: Array(bytes[12..<16])) ? "\(address)" : nil
+                return v4(Array(bytes[12..<16])) ? "\(address)" : nil
             }
             let loopback = bytes[0..<15].allSatisfy { $0 == 0 } && bytes[15] == 1
+            let tailscale = bytes[0..<6] == [0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0]
             let linkLocal = bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80
-            // fc00::/7, which holds Tailscale's fd7a:115c:a1e0::/48.
             let uniqueLocal = (bytes[0] & 0xfe) == 0xfc
-            return loopback || linkLocal || uniqueLocal ? "\(address)" : nil
+            return loopback || tailscale || (localNetwork && (linkLocal || uniqueLocal)) ? "\(address)" : nil
         default:
             return nil
         }
+    }
+
+    /// Tailscale's address of the client, if it came over Tailscale.
+    static func isTailscale(client: String) -> Bool {
+        let bytes = client.split(separator: ".").compactMap { UInt8($0) }
+        return isTailscale(v4: bytes) || client.lowercased().hasPrefix("fd7a:115c:a1e0:")
     }
 
     /// This Mac, the private ranges a home network uses, link-local, and

@@ -23,6 +23,7 @@ final class RemoteLogin: ObservableObject {
     private enum Keys {
         static let secret = "remoteLoginTOTPSecret"
         static let sessions = "remoteLoginSessions"
+        static let lastStep = "remoteLoginLastAcceptedStep"
     }
     private var secret: Data?
     /// Session token hashes and when each expires. Only hashes are kept, so
@@ -35,6 +36,7 @@ final class RemoteLogin: ObservableObject {
         secret = defaults.data(forKey: Keys.secret)
         isEnabled = secret != nil
         sessions = defaults.dictionary(forKey: Keys.sessions) as? [String: Double] ?? [:]
+        lastAcceptedStep = Int64(defaults.integer(forKey: Keys.lastStep))
         pruneSessions()
     }
 
@@ -92,6 +94,8 @@ final class RemoteLogin: ObservableObject {
         guard let secret, let step = Self.matches(code, secret: secret, now: Date()),
               step > lastAcceptedStep else { return nil }
         lastAcceptedStep = step
+        // Kept, so a code used just before a restart cannot be used again after.
+        defaults.set(Int(step), forKey: Keys.lastStep)
         var bytes = [UInt8](repeating: 0, count: 32)
         _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
         let token = RemotePush.base64url(Data(bytes))
