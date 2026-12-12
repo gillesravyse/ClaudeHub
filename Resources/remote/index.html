@@ -39,6 +39,8 @@
 ::selection { background: color-mix(in srgb, var(--accent) 32%, transparent); }
 textarea, input { caret-color: var(--accent); }
 :focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent); outline-offset: 2px; }
+/* Text fields show their focus with their own border; Safari's ring on top was a second, orange frame. */
+textarea:focus-visible, .search:focus-visible { outline: none; }
 .i { width: 20px; height: 20px; flex: none; display: block; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); }
 body {
@@ -1273,6 +1275,7 @@ function showPending(message) {
 function settlePending(entries) {
   const box = $('#messages');
   const arrived = entries.filter((entry) => entry.role === 'user' && entry.text !== '[image]').length;
+  if (chat) chat.userSeen = (chat.userSeen || 0) + arrived;
   for (let i = 0; i < arrived; i += 1) box.querySelector('.pending')?.remove();
   // Still on its way: kept under whatever came in meanwhile.
   for (const waiting of box.querySelectorAll('.pending')) box.appendChild(waiting);
@@ -1346,7 +1349,9 @@ function renderChrome(data) {
   const working = tab.activity === 'busy' || tab.activity === 'background';
   chat.activity = tab.activity;
   chat.account = tab.account;
-  chat.suggestion = data.suggestion || '';
+  // Claude Code's hint while messages wait in its queue is drawn the same
+  // way as a suggestion, but it is not one.
+  chat.suggestion = /^Press up to edit queued/i.test(data.suggestion || '') ? '' : (data.suggestion || '');
   renderSuggestion();
   renderUsage();
   $('#status').innerHTML = `${dot(tab.activity)}<div class="grow">${text}</div>`
@@ -1727,6 +1732,7 @@ input.addEventListener('keydown', (event) => {
   if (event.isComposing) return;
   if (fineKeyboard && event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault();
+    if (event.repeat) return;
     return send();
   }
   if (event.key === 'Escape') {
@@ -1805,16 +1811,25 @@ function compose() {
   return { parts: kept };
 }
 
+// One message at a time. Over the bridge a send takes a few tenths of a
+// second, and the text stays in the box until it is through: a second
+// Return in that time, or a held key repeating, sent the message twice.
+let sending = false;
+
 async function send(force = false) {
-  if (!chat) return;
+  if (!chat || sending) return;
   if (Object.values(held.items).some((item) => item.uploading)) return toast('Still uploading. One moment.');
   const message = compose();
   if (!message) return;
   const button = $('#sendBtn');
   button.disabled = true;
+  sending = true;
+  const sentIn = chat;
+  const seen = chat.userSeen || 0;
   try {
     await api('/api/send', { id: chat.id, ...message, force });
-    showPending(message);
+    // Not when the transcript already had it back while this was on its way.
+    if (chat === sentIn && (chat.userSeen || 0) === seen) showPending(message);
     if (chat.activity === 'busy' || chat.activity === 'background') {
       toast('Queued. Claude reads it when this turn is done.');
     }
@@ -1830,6 +1845,7 @@ async function send(force = false) {
     if (error.data?.code === 'draft') {
       if (confirm(`On the Mac, this session's prompt already holds:\n\n"${error.data.draft}"\n\nYour message would go after it. Send anyway?`)) {
         button.disabled = false;
+        sending = false;
         return send(true);
       }
     } else if (error.data?.code === 'question') {
@@ -1839,6 +1855,7 @@ async function send(force = false) {
     }
   } finally {
     button.disabled = false;
+    sending = false;
   }
 }
 

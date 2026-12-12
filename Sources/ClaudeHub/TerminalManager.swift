@@ -1270,6 +1270,8 @@ final class TerminalManager: NSObject, ObservableObject {
     /// which is on screen but is not something anybody typed.
     private static func isPlaceholder(_ text: String) -> Bool {
         text.hasPrefix("Try \"") || text.hasPrefix("Try \u{201C}")
+            // Shown while messages wait in Claude Code's queue.
+            || text.hasPrefix("Press up to edit queued")
     }
 
     /// An empty prompt has nothing on it but the hint. Anything we cannot read
