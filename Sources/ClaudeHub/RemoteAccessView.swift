@@ -9,6 +9,10 @@ struct RemoteAccessView: View {
     @State private var chosen: String?
     @State private var copied = false
     @State private var testSent = false
+    @State private var pushTestSent = false
+    /// What Tailscale said when asked to serve over HTTPS.
+    @State private var serveAnswer: String?
+    @State private var servingBusy = false
 
     private var address: RemoteAccess.Address? {
         addresses.first { $0.id == chosen } ?? addresses.first
@@ -49,7 +53,7 @@ struct RemoteAccessView: View {
     @ViewBuilder
     private var pairing: some View {
         if let address {
-            let link = remote.pairingURL(host: address.host)
+            let link = remote.pairingURL(for: address)
             HStack(alignment: .top, spacing: 18) {
                 if let code = Self.qrCode(for: link) {
                     Image(nsImage: code)
@@ -79,6 +83,8 @@ struct RemoteAccessView: View {
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                    } else if !addresses.contains(where: \.isSecure) {
+                        httpsSetup
                     }
                     HStack {
                         Button(copied ? "Copied" : "Copy Link") {
@@ -99,9 +105,58 @@ struct RemoteAccessView: View {
         }
     }
 
+    /// Notifications need the page on HTTPS; Tailscale Serve gives it one,
+    /// with a certificate, on this tailnet only.
+    @ViewBuilder
+    private var httpsSetup: some View {
+        Button(servingBusy ? "Asking Tailscale…" : "Turn On HTTPS for Notifications") {
+            servingBusy = true
+            DispatchQueue.global().async {
+                let answer = RemoteAccess.serveOverHTTPS()
+                DispatchQueue.main.async {
+                    serveAnswer = answer
+                    servingBusy = false
+                    reload()
+                }
+            }
+        }
+        .disabled(servingBusy)
+        .help("Runs `tailscale serve --bg 7861`: an https://….ts.net address for this Mac, on your tailnet only.")
+        if let serveAnswer, !addresses.contains(where: \.isSecure) {
+            let link = serveAnswer.split(whereSeparator: \.isWhitespace).map(String.init)
+                .first { $0.hasPrefix("https://login.tailscale.com") }
+            Text(link == nil ? serveAnswer : "Tailscale first needs you to allow Serve for your tailnet.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            if let link, let url = URL(string: link) {
+                Link("Allow It in Tailscale", destination: url)
+            }
+        }
+    }
+
     private var notifications: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Notifications on your phone").font(.headline)
+            Text("Open ClaudeHub from your Home Screen, paired through the HTTPS address, and tap the "
+                 + "bell. While you are away from this Mac, the phone hears when a session finishes or "
+                 + "needs an answer, even with the app closed.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Text(Self.devices(RemotePush.shared.subscriptions.count))
+                    .font(.callout)
+                Spacer()
+                Button(pushTestSent ? "Sent" : "Send Test") {
+                    remote.sendTestPush()
+                    pushTestSent = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { pushTestSent = false }
+                }
+                .disabled(!RemotePush.shared.hasSubscribers)
+            }
+            Text("Or with ntfy").font(.subheadline).padding(.top, 6)
             Text("Install the free ntfy app, subscribe to a topic only you know, and enter it here. "
                  + "While you are away from this Mac, your phone hears when a session finishes "
                  + "or needs an answer. Only the session's name is sent, through ntfy.sh — or "
@@ -122,10 +177,24 @@ struct RemoteAccessView: View {
         }
     }
 
+    private static func devices(_ count: Int) -> String {
+        switch count {
+        case 0: return "No device has turned notifications on yet."
+        case 1: return "1 device gets notifications."
+        default: return "\(count) devices get notifications."
+        }
+    }
+
+    /// Off the main thread: asking Tailscale what it serves runs its CLI.
     private func reload() {
-        addresses = RemoteAccess.addresses()
-        if let chosen, addresses.contains(where: { $0.id == chosen }) { return }
-        chosen = addresses.first?.id
+        DispatchQueue.global().async {
+            let found = RemoteAccess.addresses()
+            DispatchQueue.main.async {
+                addresses = found
+                if let chosen, found.contains(where: { $0.id == chosen }) { return }
+                chosen = found.first?.id
+            }
+        }
     }
 
     private static func qrCode(for text: String) -> NSImage? {
