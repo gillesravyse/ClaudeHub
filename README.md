@@ -112,6 +112,14 @@ off.
   last chose in one, as with Claude. The footer shows the plan's weekly pool
   (Grok 4.7 · 4.6 · 4.5 · Composer 2.5) above Claude's limits, and what every
   other model has cost beside it
+- 📱 **Remote access** — *Claude → Remote Access…* turns ClaudeHub into a
+  small web app for your phone or another computer, on your network or over
+  Tailscale. The open conversations with their dots, each one readable as a
+  chat; send a message, answer Claude's questions and permission prompts with
+  a tap, start or resume a session, switch account. The sessions keep running
+  on the Mac, on the accounts they already run as. Pairing is a QR code, and
+  an optional [ntfy](https://ntfy.sh) topic tells your phone when a session
+  finishes or needs you while you are away from the Mac
 - 🔍 Search across projects and session titles, open the folder in VS Code,
   hand-off to Terminal.app, reveal in Finder, copy resume command
 
