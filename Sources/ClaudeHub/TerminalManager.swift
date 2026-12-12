@@ -1093,6 +1093,11 @@ final class TerminalManager: NSObject, ObservableObject {
         terminals[tabID].flatMap(Self.draft(of:))
     }
 
+    /// What Claude suggests saying next, when that is all the prompt holds.
+    func suggestion(in tabID: String) -> String? {
+        terminals[tabID].flatMap(Self.suggestion(of:))
+    }
+
     /// Types a message into a session and sends it, the way you would at the
     /// keyboard: as a paste, so line breaks stay line breaks, then Return as a
     /// keystroke of its own.
@@ -1198,7 +1203,7 @@ final class TerminalManager: NSObject, ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             guard let self, attemptsLeft > 0, let view = self.terminals[tabID], !self.deadTabs.contains(tabID)
             else { return }
-            if Self.promptIsEmpty(Self.visibleText(of: view)) {
+            if Self.promptIsEmpty(Self.visibleText(of: view)) || Self.suggestion(of: view) != nil {
                 Self.paste(text, into: view)
             } else {
                 self.typeWhenReady(text, into: tabID, attemptsLeft: attemptsLeft - 1)
@@ -1224,7 +1229,7 @@ final class TerminalManager: NSObject, ObservableObject {
     func sendSlashCommand(_ command: String, to tabID: String) -> Bool {
         guard let view = terminals[tabID], !deadTabs.contains(tabID) else { return false }
         let submit = activity(of: tabID) == .idle
-            && Self.promptIsEmpty(Self.visibleText(of: view))
+            && (Self.promptIsEmpty(Self.visibleText(of: view)) || Self.suggestion(of: view) != nil)
         view.send(txt: submit ? command + "\r" : command)
         view.window?.makeFirstResponder(view)
         return submit
@@ -1268,6 +1273,10 @@ final class TerminalManager: NSObject, ObservableObject {
     /// between — no invented spaces — and a real newline is put back as the
     /// Meta+Enter the prompt takes for one.
     static func draft(of view: LocalProcessTerminalView) -> String? {
+        // Claude's suggestion is on the prompt too, but nobody typed it: a
+        // draft it is not, or it would be restored, warned about, and even
+        // sent by the Return that makes sure a message went.
+        if suggestion(of: view) != nil { return nil }
         let terminal = view.getTerminal()
         var rows: [(text: String, wrapped: Bool)] = []
         for row in 0..<terminal.rows {
@@ -1299,6 +1308,52 @@ final class TerminalManager: NSObject, ObservableObject {
             .joined(separator: "\u{1b}\r")     // Meta+Enter: a newline, not a send
         guard !text.isEmpty, !isPlaceholder(text) else { return nil }
         return text
+    }
+
+    /// Claude's suggestion for what to say next, when the prompt holds that
+    /// and nothing else.
+    ///
+    /// It sits where the hint of an empty prompt sits, drawn the same way:
+    /// faint (SGR 2). Typed text never is, so a prompt whose every letter is
+    /// faint holds a suggestion, and one typed letter makes it a draft. The
+    /// cursor Claude draws itself is inverted rather than faint, and allowed.
+    static func suggestion(of view: LocalProcessTerminalView) -> String? {
+        suggestion(on: view.getTerminal())
+    }
+
+    static func suggestion(on terminal: Terminal) -> String? {
+        guard let start = (0..<terminal.rows).reversed().first(where: { row in
+            terminal.getLine(row: row).map { isPromptRow(readable($0.translateToString(trimRight: false))) } ?? false
+        }) else { return nil }
+
+        var text = ""
+        var faint = 0
+        var pastCaret = false
+        var row = start
+        while row < terminal.rows, let line = terminal.getLine(row: row), row == start || line.isWrapped {
+            for col in 0..<line.count {
+                let cell = line[col]
+                if cell.width == 0 { continue }                    // the second half of a wide letter
+                let char = terminal.getCharacter(for: cell)
+                if !pastCaret {
+                    if char == "\u{276F}" || char == ">" { pastCaret = true }
+                    continue
+                }
+                if char == "\u{2502}" { break }                      // the box an older prompt sits in
+                if char == " " || char == "\u{a0}" || char == "\0" { text.append(" "); continue }
+                if cell.attribute.style.contains(.inverse) { text.append(char); continue }
+                guard cell.attribute.style.contains(.dim) else { return nil }
+                faint += 1
+                text.append(char)
+            }
+            row += 1
+        }
+        let suggestion = text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        guard faint > 0, !suggestion.isEmpty, !isPlaceholder(suggestion),
+              // A paste waiting in the prompt is shown as a stand-in, and is a draft.
+              !suggestion.hasPrefix("[Pasted text"), !suggestion.hasPrefix("[Image #") else { return nil }
+        return suggestion
     }
 
     private static func isPromptRow(_ row: String) -> Bool {

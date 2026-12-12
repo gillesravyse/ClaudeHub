@@ -124,6 +124,8 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; white-space: nowrap; overflow
 }
 .sent-image { display: flex; align-items: center; gap: 6px; margin: -.6em 0 1.1em; padding-left: 20px; font-size: 13px; color: var(--muted); }
 .sent-image .i { width: 15px; height: 15px; }
+.pending .bubble { opacity: .55; }
+.pending .when { font-style: italic; }
 .msg.assistant p, .msg.assistant ul, .msg.assistant ol, .msg.assistant pre { margin: 0 0 1em; }
 .msg.assistant > :last-child { margin-bottom: 0; }
 .msg.assistant strong { color: var(--strong); font-weight: 650; }
@@ -191,6 +193,14 @@ textarea::placeholder { color: var(--muted); }
   background: color-mix(in srgb, var(--fg) 13%, transparent); color: var(--muted); transition: background-color .15s, color .15s;
 }
 .send.ready { background: var(--accent); color: #fff; }
+.suggest {
+  margin-left: auto; display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: 8px;
+  font-size: 12.5px; color: var(--muted); transition: background-color .15s, color .15s;
+}
+@media (hover: hover) { .suggest:hover { background: var(--hover); color: var(--fg); } }
+.suggest kbd { font: 11px/1 var(--mono); padding: 3px 5px; border-radius: 4px; border: 1px solid var(--line); }
+@media (pointer: coarse) { .suggest kbd { display: none; } }
+.suggest:not([hidden]) + .send { margin-left: 6px; }
 .send .i { width: 17px; height: 17px; }
 .send:disabled { opacity: .4; }
 
@@ -239,6 +249,7 @@ textarea::placeholder { color: var(--muted); }
 .usage .who .i { width: 16px; height: 16px; }
 .usage .who b { font-weight: 500; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .usage .most { margin-left: auto; }
+.usage .own { flex: none; font-size: 12px; }
 
 .pair { margin: auto; padding: 30px; text-align: center; max-width: 420px; }
 .login-code {
@@ -450,6 +461,7 @@ body.wide .sheet .plain { display: none; }
       <div class="box-tools">
         <button type="button" class="icon" id="attachBtn" aria-label="Add a photo or file" title="Add a photo or file (or paste, or drop it here)"><i data-icon="clip"></i></button>
         <button type="button" class="icon" id="keysBtn" aria-label="Keys" title="Esc, arrows, Tab"><i data-icon="keyboard"></i></button>
+        <button type="button" class="suggest" id="suggestBtn" hidden title="Use Claude's suggestion (Tab or →)">Use suggestion <kbd>Tab</kbd></button>
         <button class="send" id="sendBtn" aria-label="Send"><i data-icon="up"></i></button>
       </div>
     </div>
@@ -883,15 +895,29 @@ function meter(account) {
 
 // Under the list: the limits of the account in use, and which one has the
 // most room, so a glance says whether to switch.
+// Whose limits the footer shows: the open conversation's own account, the
+// way the Mac's sidebar does. While a chat waits to be moved that is not the
+// one picked, and its limits are what say whether it has to move.
+function shownAccount() {
+  const accounts = state?.accounts || [];
+  const active = accounts.find((a) => a.active);
+  if (!chat?.account || $('#chat').hidden) return { account: active, own: false };
+  const short = (a) => (a.name == null ? 'signed-in account' : accountShort(a));
+  const own = accounts.find((a) => short(a) === chat.account);
+  return own && own !== active ? { account: own, own: true } : { account: active, own: false };
+}
+
 function renderUsage() {
+  if (!state) return;
   const button = $('#accountChip');
-  const active = (state.accounts || []).find((a) => a.active);
-  button.hidden = !active;
-  if (!active) return;
+  const { account: shown, own } = shownAccount();
+  button.hidden = !shown;
+  if (!shown) return;
   const best = state.accounts.find((a) => a.best);
-  const hint = !best ? '' : best === active ? '<span class="most">Most room</span>'
+  const hint = !best ? '' : best === shown ? '<span class="most">Most room</span>'
     : `<span class="most">Most room: ${esc(best.label)}</span>`;
-  const html = meter(active) + `<span class="who">${icon('user')}<b>${esc(active.label)}</b>${hint}</span>`;
+  const html = meter(shown)
+    + `<span class="who">${icon('user')}<b>${esc(shown.label)}</b>${own ? '<span class="own">this chat</span>' : ''}${hint}</span>`;
   if (button.dataset.html !== html) { button.innerHTML = html; button.dataset.html = html; }
 }
 
@@ -1004,11 +1030,35 @@ async function pollChat() {
   } else {
     if (chat.next < 0 || data.reset) box.innerHTML = '';
     appendEntries(box, data.entries || []);
+    settlePending(data.entries || []);
     chat.next = data.next;
   }
   renderChrome(data);
   if (chat.first || nearBottom) box.scrollTop = box.scrollHeight;
   chat.first = false;
+}
+
+// What was just sent shows at once, faded, until the transcript has it: that
+// is only once Claude Code has read it, a moment later, or after the turn
+// when Claude was busy. Each message that arrives takes the oldest one away.
+function showPending(message) {
+  const box = $('#messages');
+  const parts = message.parts || [{ text: message.text }];
+  const text = parts.map((part) => part.text ?? '').join('').trim();
+  const images = parts.filter((part) => part.image).length;
+  const queued = chat.activity === 'busy' || chat.activity === 'background';
+  box.insertAdjacentHTML('beforeend', `<div class="pending">`
+    + (text ? `<div class="msg user"><div class="bubble">${esc(text)}</div></div>` : '')
+    + Array.from({ length: images }, () => `<div class="sent-image">${icon('image')}Image</div>`).join('')
+    + `<div class="when">${queued ? 'Queued, Claude reads it after this turn' : 'Sending…'}</div></div>`);
+  box.scrollTop = box.scrollHeight;
+}
+function settlePending(entries) {
+  const box = $('#messages');
+  const arrived = entries.filter((entry) => entry.role === 'user' && entry.text !== '[image]').length;
+  for (let i = 0; i < arrived; i += 1) box.querySelector('.pending')?.remove();
+  // Still on its way: kept under whatever came in meanwhile.
+  for (const waiting of box.querySelectorAll('.pending')) box.appendChild(waiting);
 }
 
 // "14:05", or "14:05 · 11 Dec" for another day.
@@ -1079,6 +1129,9 @@ function renderChrome(data) {
   const working = tab.activity === 'busy' || tab.activity === 'background';
   chat.activity = tab.activity;
   chat.account = tab.account;
+  chat.suggestion = data.suggestion || '';
+  renderSuggestion();
+  renderUsage();
   $('#status').innerHTML = `${dot(tab.activity)}<div class="grow">${text}</div>`
     + (canStart ? `<button class="start" id="startBtn">${tab.activity === 'dead' ? 'Restart' : 'Start'}</button>` : '')
     + (working ? '<button class="stop" id="stopBtn" title="Esc on the Mac">Stop</button>' : '')
@@ -1337,7 +1390,32 @@ function autosize() {
   input.style.height = 'auto';
   input.style.height = Math.min(input.scrollHeight + 2, window.innerHeight * 0.4) + 'px';
   $('#sendBtn').classList.toggle('ready', !!input.value.trim());
+  renderSuggestion();
 }
+
+// Claude's suggestion for what to say next, as it shows on the Mac: in the
+// empty box, taken with Tab or →, or the button on a phone.
+function renderSuggestion() {
+  const offer = !!chat?.suggestion && !input.value;
+  input.placeholder = offer ? chat.suggestion : 'Message Claude';
+  $('#suggestBtn').hidden = !offer;
+}
+function takeSuggestion() {
+  if (!chat?.suggestion || input.value) return false;
+  input.value = chat.suggestion;
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+  autosize();
+  saveDraft();
+  return true;
+}
+$('#suggestBtn').addEventListener('click', takeSuggestion);
+input.addEventListener('keydown', (event) => {
+  if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
+  if ((event.key === 'Tab' && !event.shiftKey) || event.key === 'ArrowRight') {
+    if (takeSuggestion()) event.preventDefault();
+  }
+});
 input.addEventListener('input', () => {
   autosize();
   pruneHeld();
@@ -1448,6 +1526,7 @@ async function send(force = false) {
   button.disabled = true;
   try {
     await api('/api/send', { id: chat.id, ...message, force });
+    showPending(message);
     if (chat.activity === 'busy' || chat.activity === 'background') {
       toast('Queued. Claude reads it when this turn is done.');
     }

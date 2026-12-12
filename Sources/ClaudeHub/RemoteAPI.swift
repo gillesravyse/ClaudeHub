@@ -97,7 +97,7 @@ enum RemoteAPI {
                 // What this build of the server takes. The page is read from
                 // disk on every request, so a newer page can meet an app that
                 // has not been restarted yet, and it asks before it uses these.
-                "features": ["parts", "restart", "paste", "view", "snapshot"]]
+                "features": ["parts", "restart", "paste", "view", "snapshot", "suggest"]]
     }
 
     /// Every recent conversation in one list, open in a tab or not: what the
@@ -310,6 +310,7 @@ enum RemoteAPI {
         if manager.activity(of: tab.id) == .needsInput {
             result["options"] = options(in: screen)
         }
+        if let suggestion = manager.suggestion(in: tab.id) { result["suggestion"] = suggestion }
         let from = Int(request.query["from"] ?? "") ?? -1
         if tab.isConversation, let session = tab.sessionID,
            let url = m.remote.transcriptURL(for: session) {
