@@ -58,11 +58,13 @@ off.
 - ⚡ **Instant account switching** — save a `claude setup-token` token per
   account and switch with one click, no browser. The token is checked against
   the API before it is kept, and the menu tells you what that check
-  established. Picking an account **moves every open conversation to it** and
-  resumes each one where it was; anything mid-answer, or holding a paste you
-  have not sent, moves the moment it safely can rather than being cut off.
-  Tokens travel per session, so **two tabs can still run as two accounts at
-  once** — right-click a session to *Resume as* another account
+  established. The account you pick is the one **new and restarted sessions**
+  run as; open conversations stay on theirs, so **tabs can run as different
+  accounts at once** and spread the load. A tab on another account shows its
+  name; click it (or *Move to* in its menu) to restart it on the picked one,
+  where it carries on from its transcript, draft and pastes included. Ending a
+  session with ⌃C and restarting it does the same. Right-click a session to
+  *Resume as* a particular account
 - 🟢 **Live status dots** — green when a session waits on you, pulsing amber
   while Claude is working, pulsing blue when a permission prompt needs an
   answer. Scan the sidebar to see which session wants you

@@ -17,6 +17,8 @@ extension Notification.Name {
     static let activeAccountChanged = Notification.Name("ClaudeHub.activeAccountChanged")
     /// A notification banner was clicked: bring that session forward.
     static let focusTab = Notification.Name("ClaudeHub.focusTab")
+    /// Return in a tab whose session has ended: start it again.
+    static let restartTab = Notification.Name("ClaudeHub.restartTab")
     static let toggleSidebar = Notification.Name("ClaudeHub.toggleSidebar")
     /// The weekly tidy's notification was clicked.
     static let showWeeklyTidy = Notification.Name("ClaudeHub.showWeeklyTidy")

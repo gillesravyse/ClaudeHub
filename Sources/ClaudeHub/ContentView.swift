@@ -346,6 +346,10 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .showWeeklyTidy)) { _ in
             openWindow(id: "weekly-tidy")
         }
+        .onReceive(NotificationCenter.default.publisher(for: .restartTab)) { note in
+            guard let id = note.object as? String, let tab = tabs.tabs.first(where: { $0.id == id }) else { return }
+            if tab.isCursor { tabs.restartCursorChat(id) } else { terminalManager.relaunch(tab) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .focusTab)) { note in
             guard let id = note.object as? String else { return }
             tabs.show(id)
@@ -364,10 +368,9 @@ struct ContentView: View {
             tabs.splitOff(next.id)
         }
         .onReceive(NotificationCenter.default.publisher(for: .activeAccountChanged)) { _ in
-            // Switching account switches the whole window, not just what you
-            // open next: every conversation restarts on the new account and
-            // resumes where it was.
-            terminalManager.restartConversations(tabs.tabs)
+            // The account you pick is the one new and restarted sessions run
+            // as. What is open stays where it is — a tab on another account
+            // says so, and moves when you tell it to.
             usage.accountChanged()
         }
     }
@@ -1232,18 +1235,11 @@ private struct TabStrip: View {
                             accountIsLive: terminalManager.hasLaunched(tab.id),
                             activeAccount: accounts.activeProfile,
                             fellBackFrom: terminalManager.fallbackAccount(of: tab.id),
-                            pending: terminalManager.pendingSwitch(of: tab.id),
                             limitNotice: terminalManager.limitNotices[tab.id],
                             activate: { tabs.show(tab.id) },
                             splitOff: { tabs.splitOff(tab.id) },
                             canSplit: tabs.canSplit,
-                            restart: {
-                                if tab.isCursor {
-                                    tabs.restartCursorChat(tab.id)
-                                } else {
-                                    terminalManager.relaunch(tab)
-                                }
-                            },
+                            restart: { restartAfterAsking(tab) },
                             close: { tabs.close(tab.id) }
                         )
                         // Drop a tab on one of its neighbours to put it there,
@@ -1272,6 +1268,24 @@ private struct TabStrip: View {
             }
             .padding(.vertical, 5)
         }
+    }
+
+    /// Restarts a tab — for a conversation, on the account picked now, where it
+    /// carries on from its transcript — after asking first when something is
+    /// going on in it that a restart would end.
+    private func restartAfterAsking(_ tab: TerminalTab) {
+        if let work = terminalManager.workInProgress(of: tab) {
+            let alert = NSAlert()
+            alert.messageText = "Restart “\(tab.title)” now?"
+            alert.informativeText = """
+                \(work.prefix(1).uppercased() + work.dropFirst()). Restarting ends that; \
+                the conversation itself carries on.
+                """
+            alert.addButton(withTitle: "Restart")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        if tab.isCursor { tabs.restartCursorChat(tab.id) } else { terminalManager.relaunch(tab) }
     }
 }
 
@@ -1533,8 +1547,6 @@ private struct TabChip: View {
     let activeAccount: String?
     /// Set when the tab wanted a saved account and had to start without it.
     let fellBackFrom: String?
-    /// Set when the tab could not move to the new account yet, and why.
-    let pending: (account: String, hold: TerminalManager.SwitchHold)?
     /// Set when this tab's account has run out, in the session's own words.
     let limitNotice: String?
     let activate: () -> Void
@@ -1548,6 +1560,22 @@ private struct TabChip: View {
     private var runsAs: String {
         if tab.isCursor { return "Cursor chat" }
         return account.map { "Running as \($0)" } ?? "Running as the signed-in account"
+    }
+
+    /// Opened as one account on purpose (Resume As), so it stays on it.
+    private var isPinned: Bool { tab.profile != nil || tab.pinnedToSignedIn }
+
+    /// A running conversation on another account than the one picked now.
+    /// One that has not started yet will start on the picked one.
+    private var onOtherAccount: Bool {
+        tab.isConversation && !isPinned && accountIsLive && activity != .dead && fellBackFrom == nil
+            && account != activeAccount
+    }
+
+    private var restartTitle: String {
+        guard tab.isConversation else { return "Restart Tab" }
+        if isPinned { return "Restart" }
+        return onOtherAccount ? "Move to \(accountLabel)" : "Restart as \(accountLabel)"
     }
 
     var body: some View {
@@ -1599,9 +1627,7 @@ private struct TabChip: View {
                 Button("Open Beside") { splitOff() }
             }
             Text(fellBackFrom.map { "Wanted \($0) — running on the signed-in account" } ?? runsAs)
-            Button(tab.isConversation
-                   ? "Restart as \(accountLabel)"
-                   : "Restart Tab") { restart() }
+            Button(restartTitle) { restart() }
             Button("Close Tab") { close() }
         }
     }
@@ -1647,13 +1673,6 @@ private struct TabChip: View {
                         account this tab started on. Another account may still have room \
                         — the account menu compares them.
                         """)
-            } else if let pending {
-                Text("→ \(TabsModel.shortLabel(pending.account))")
-                    .font(.system(size: 9, weight: .semibold))
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-                    .background(Color.orange.opacity(0.20), in: Capsule())
-                    .help(Self.waitingHelp(pending.hold, account: pending.account))
             } else if let fellBackFrom {
                 Text("signed in")
                     .font(.system(size: 9, weight: .semibold))
@@ -1665,44 +1684,32 @@ private struct TabChip: View {
                         for \(fellBackFrom) could not be read. Fix it in the \
                         account menu, then restart the tab.
                         """)
-            } else if let account, account != activeAccount {
+            } else if onOtherAccount {
                 // Only when it differs from the account you are working on:
                 // the same label on every tab is decoration, and it is the odd
-                // one out you need to be able to spot.
+                // one out you need to be able to spot. A click moves it.
+                Button(action: restart) {
+                    Text(account.map(TabsModel.shortLabel) ?? "signed in")
+                        .font(.system(size: 9, weight: .semibold))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(Color.accentColor.opacity(0.22), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("""
+                    Running as \(account ?? "the signed-in account"), not \(accountLabel). \
+                    Click to move it: the session restarts on \(accountLabel) and the \
+                    conversation carries on.
+                    """)
+            } else if tab.isChat, let account, account != activeAccount {
+                // Opened as a particular account on purpose, or not started yet.
                 Text(TabsModel.shortLabel(account))
                     .font(.system(size: 9, weight: .semibold))
                     .padding(.horizontal, 4)
                     .padding(.vertical, 1)
                     .background(Color.accentColor.opacity(accountIsLive ? 0.22 : 0.10), in: Capsule())
-                    .help(accountIsLive
-                          ? "Running as \(account) — not the account you are on now"
-                          : "Will start as \(account)")
+                    .help(accountIsLive ? "Running as \(account), as this tab was opened" : "Will start as \(account)")
             }
-        }
-    }
-
-    /// Why a tab is still on its old account, and what lets it move.
-    private static func waitingHelp(_ hold: TerminalManager.SwitchHold, account: String) -> String {
-        switch hold {
-        case .attachment:
-            return """
-                Waiting: the prompt holds content only this session \
-                has — an image from Claude in Chrome, or a paste from \
-                before ClaudeHub was watching this tab. Send or clear \
-                it and this tab moves to \(account).
-                """
-        case .busy:
-            return """
-                Busy right now — this conversation moves to \
-                \(account) and resumes as soon as it is done.
-                """
-        case .background(let work):
-            return """
-                Still running in the background: \(work.summary). \
-                Restarting the session now would end them, so it stays on \
-                its account until they are done, then moves to \(account). \
-                A server it started keeps it here until you stop it (/tasks).
-                """
         }
     }
 }

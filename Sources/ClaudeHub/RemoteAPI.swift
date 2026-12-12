@@ -56,6 +56,7 @@ enum RemoteAPI {
         case ("POST", "/api/open"): return open(models, request)
         case ("POST", "/api/new"): return newSession(models, request)
         case ("POST", "/api/start"): return start(models, request)
+        case ("POST", "/api/restart"): return restart(models, request)
         case ("POST", "/api/account"): return switchAccount(models, request)
         case ("GET", "/api/push/key"): return .json(["key": RemotePush.shared.publicKey])
         case ("POST", "/api/push/subscribe"): return subscribe(request)
@@ -178,8 +179,9 @@ enum RemoteAPI {
         if let session = tab.sessionID { info["session"] = session }
         if let at = manager.finishedAt(tab.id) { info["finishedAt"] = at.timeIntervalSince1970 }
         if let notice = manager.limitNotices[tab.id] { info["limit"] = notice }
-        if let pending = manager.pendingSwitch(of: tab.id) {
-            info["movingTo"] = TabsModel.shortLabel(pending.account)
+        // On another account than the one picked now: the page offers to move it.
+        if manager.runsOnOtherAccount(tab) {
+            info["moveTo"] = TokenStore.activeProfile.map(TabsModel.shortLabel) ?? "the signed-in account"
         }
         return info
     }
@@ -342,8 +344,26 @@ enum RemoteAPI {
         guard let tab = tab(m, body["id"] as? String) else {
             return .error("This session is no longer open on the Mac.", status: 410)
         }
-        guard let text = body["text"] as? String,
-              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        // Text, or text with pictures in it: `parts` is the message in order,
+        // each part `{"text": …}` or `{"image": <path of an upload>}`.
+        var steps: [PasteMemory.Step] = []
+        var text = body["text"] as? String ?? ""
+        if let parts = body["parts"] as? [[String: Any]] {
+            text = ""
+            for part in parts {
+                if let piece = part["text"] as? String {
+                    text += piece
+                    if !piece.isEmpty { steps.append(.paste(typedText(piece))) }
+                } else if let path = part["image"] as? String {
+                    guard let file = uploadedImage(path) else {
+                        return .error("That picture is no longer on the Mac. Add it again.", status: 410)
+                    }
+                    steps.append(.image(file))
+                }
+            }
+        }
+        let hasImages = steps.contains { if case .image = $0 { return true } else { return false } }
+        guard hasImages || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return .error("Nothing to send.", status: 400)
         }
         let force = body["force"] as? Bool ?? false
@@ -361,10 +381,35 @@ enum RemoteAPI {
             return .error("There is unsent text in this session on the Mac.", status: 409,
                           extra: ["code": "draft", "draft": draft])
         }
-        guard manager.submit(typedText(text), to: tab.id) else {
+        if manager.isRestoring(tab.id) {
+            return .error("The session is still taking the last message in. Try again in a moment.", status: 409)
+        }
+        let taken = hasImages ? manager.submit(steps, to: tab.id) : manager.submit(typedText(text), to: tab.id)
+        guard taken else {
             return .error("The session did not take it.", status: 409)
         }
         return .json(["ok": true])
+    }
+
+    /// An upload from this device that is a picture, as a PNG: that is the
+    /// form Claude Code takes off the clipboard. Only files in the uploads
+    /// folder qualify, so a message cannot put any other file of the Mac's on
+    /// the clipboard.
+    private static func uploadedImage(_ path: String) -> URL? {
+        let folder = uploadsRoot.resolvingSymlinksInPath().path + "/"
+        let file = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
+        guard file.path.hasPrefix(folder), FileManager.default.fileExists(atPath: file.path) else { return nil }
+        if file.pathExtension.lowercased() == "png" { return file }
+        let png = file.deletingPathExtension().appendingPathExtension("png")
+        if FileManager.default.fileExists(atPath: png.path) { return png }
+        guard let data = try? Data(contentsOf: file),
+              let converted = NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:]),
+              (try? converted.write(to: png)) != nil else { return nil }
+        return png
+    }
+
+    private static var uploadsRoot: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/ClaudeHub/uploads")
     }
 
     /// What a message may put into the terminal: text, line breaks and tabs.
@@ -448,13 +493,31 @@ enum RemoteAPI {
         return .json(["ok": true])
     }
 
+    /// Ends a session and starts it again — what ⌃C and ↻ do on the Mac —
+    /// which puts it on the account picked now. Asks first (409, `working`)
+    /// when something in it would be cut off.
+    private static func restart(_ m: Models, _ request: HTTPRequest) -> HTTPResponse {
+        let body = request.json
+        guard let tab = tab(m, body["id"] as? String) else {
+            return .error("This session is no longer open on the Mac.", status: 410)
+        }
+        let manager = TerminalManager.shared
+        if body["force"] as? Bool != true, let work = manager.workInProgress(of: tab) {
+            return .error(work, status: 409, extra: ["code": "working", "work": work])
+        }
+        if tab.isCursor { m.tabs.restartCursorChat(tab.id) } else { manager.relaunch(tab) }
+        // No window to start it from a phone.
+        if !manager.isRunning(tab.id) { _ = manager.terminal(for: tab) }
+        return .json(["ok": true, "tab": describe(tab)])
+    }
+
     private static func switchAccount(_ m: Models, _ request: HTTPRequest) -> HTTPResponse {
         let profile = request.json["profile"] as? String
         if let profile, !m.accounts.tokenProfiles.contains(profile) {
             return .error("No saved account by that name.", status: 410)
         }
-        // The same as picking it in the menu: every conversation moves, the
-        // busy ones once they are done.
+        // The same as picking it in the menu: new and restarted sessions use
+        // it, open ones stay where they are until they are moved.
         if m.accounts.activeProfile != profile { m.accounts.setActive(profile) }
         return .json(state(m))
     }
@@ -484,8 +547,7 @@ enum RemoteAPI {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd"
         let fm = FileManager.default
-        let folder = fm.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Caches/ClaudeHub/uploads/\(formatter.string(from: Date()))")
+        let folder = uploadsRoot.appendingPathComponent(formatter.string(from: Date()))
         do {
             try fm.createDirectory(at: folder, withIntermediateDirectories: true)
             var file = folder.appendingPathComponent(name)

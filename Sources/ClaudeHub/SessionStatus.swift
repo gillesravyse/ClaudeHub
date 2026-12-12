@@ -15,9 +15,9 @@ import Foundation
 /// Each of those passed for a quiet session, and an account switch waiting for
 /// one restarted it in the middle of an answer.
 ///
-/// The record is not a documented interface, so it is only ever used to keep a
-/// session where it is, never to move one: no record, or a status this code
-/// does not know, leaves the decision to the screen as before.
+/// The record is not a documented interface, so it only ever adds to what the
+/// screen says — the dot, and the warning before a restart — and no record, or
+/// a status this code does not know, leaves it to the screen as before.
 enum SessionStatus: Equatable {
     case busy
     /// What it waits for, in Claude Code's words: "permission prompt",
