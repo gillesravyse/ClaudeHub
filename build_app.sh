@@ -36,6 +36,16 @@ plutil -replace CFBundleIdentifier -string "$BUNDLE_ID" "$APP/Contents/Info.plis
 plutil -replace CFBundleName -string "$NAME" "$APP/Contents/Info.plist"
 plutil -replace CFBundleDisplayName -string "$NAME" "$APP/Contents/Info.plist"
 
+# Sign with a real identity when there is one. Ad hoc signing differs with
+# every build, so to the keychain each build is a new app: every saved account
+# token asked for the login password again after each update, "Always Allow"
+# or not. A stable identity keeps that answer. CLAUDEHUB_SIGN_IDENTITY picks
+# one; without it the first Apple Development or Developer ID identity found
+# is used, else ad hoc as before.
+SIGN_IDENTITY="${CLAUDEHUB_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null \
+    | awk -F'"' '/Developer ID Application|Apple Development/ {print $2; exit}')}"
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+
 # Bundled zoetrope (MIT, https://github.com/furkankly/zoetrope) — the session
 # flow graph. Vendor/zoetrope holds the universal binary assembled from the
 # official v0.1.0 release archives (checksums in PROVENANCE).
@@ -44,15 +54,15 @@ if [[ -f Vendor/zoetrope/zoe ]]; then
     cp Vendor/zoetrope/zoe "$APP/Contents/Resources/bin/"
     cp Vendor/zoetrope/LICENSE "$APP/Contents/Resources/zoetrope-LICENSE"
     cp Vendor/zoetrope/PROVENANCE "$APP/Contents/Resources/zoetrope-PROVENANCE"
-    codesign --force -s - "$APP/Contents/Resources/bin/zoe"
+    codesign --force -s "$SIGN_IDENTITY" "$APP/Contents/Resources/bin/zoe"
 fi
 # License texts travel with the app: ours, and the ones the bundled
 # software requires.
 cp LICENSE "$APP/Contents/Resources/LICENSE"
 cp NOTICE "$APP/Contents/Resources/NOTICE"
 cp .build/checkouts/SwiftTerm/LICENSE "$APP/Contents/Resources/SwiftTerm-LICENSE" 2>/dev/null || true
-codesign --force -s - "$APP"
-echo "Built $APP"
+codesign --force -s "$SIGN_IDENTITY" "$APP"
+echo "Built $APP (signed: ${SIGN_IDENTITY/#-/ad hoc})"
 
 if [[ "$1" == "--install" || "$1" == "--beta" ]]; then
     rm -rf "/Applications/$NAME.app"
