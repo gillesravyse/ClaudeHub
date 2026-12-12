@@ -53,7 +53,8 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; white-space: nowrap; overflow
   font-size: 13px; padding: 6px 10px; border-radius: 999px; background: var(--card); color: var(--fg);
   max-width: 38vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-body.wide #home .chip { max-width: 150px; }
+/* Next to the list the chip takes what the title leaves it. */
+body.wide #home .chip { max-width: none; min-width: 0; flex: 0 1 auto; }
 .scroll { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
 
 #offline {
@@ -172,6 +173,8 @@ textarea:focus { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)
 .account.refused { opacity: .6; }
 .account .name { font-size: 15px; font-weight: 500; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .account .name > span:first-child { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.account .tags { display: flex; gap: 5px; flex: none; }
+.badge.best { color: var(--green); border-color: color-mix(in srgb, var(--green) 55%, var(--line)); background: color-mix(in srgb, var(--green) 12%, transparent); }
 .account .problem { font-size: 12px; color: var(--red); margin-top: 4px; }
 @media (hover: hover) { .account:not(.active):hover { background: var(--card); } }
 .bars {
@@ -180,6 +183,8 @@ textarea:focus { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)
 }
 .bars .n { text-align: right; }
 .bars .wk { margin-left: 8px; }
+.bars .reset { grid-column: span 2; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.link { display: block; margin-top: 12px; font-size: 13px; color: var(--muted); text-decoration: underline; }
 .bar { height: 4px; border-radius: 2px; background: var(--card); overflow: hidden; }
 .bar i { display: block; height: 100%; background: var(--green); }
 .bar i.l1 { background: var(--orange); } .bar i.l2 { background: var(--red); }
@@ -296,7 +301,7 @@ body.wide .sheet .plain { display: none; }
 <section id="home" hidden>
   <header>
     <div class="titles"><h1>ClaudeHub</h1><div class="sub" id="mac"></div></div>
-    <button class="icon bell" id="bellBtn" aria-label="Notifications" title="Notifications">
+    <button class="icon bell" id="bellBtn" aria-label="Turn on notifications" title="Turn on notifications" hidden>
       <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
            stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/>
         <path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
@@ -375,6 +380,7 @@ body.wide .sheet .plain { display: none; }
     <h2>Account</h2>
     <div class="meta" style="white-space: normal">Picking one moves every open conversation to it. Busy ones move once they are done.</div>
     <div id="accountList"></div>
+    <button class="link" id="pushOff" hidden>Notifications are on for this device. Turn them off</button>
     <button class="plain" id="sheetClose">Close</button>
   </div>
 </div>
@@ -620,6 +626,7 @@ function renderHome() {
   const scroll = list.scrollTop;
   list.innerHTML = mode === 'projects' ? renderProjects() : renderSessions();
   list.scrollTop = scroll;
+  if (!$('#sheet').hidden) renderAccounts();
 }
 
 $('#search').addEventListener('input', (event) => { query = event.target.value.trim(); renderHome(); });
@@ -689,26 +696,65 @@ $('#homeList').addEventListener('click', async (event) => {
 
 // ---------- Accounts
 
-function renderAccounts() {
+// "resets in 3 d 7 hr", the same countdown the Mac shows.
+function resetsIn(window) {
+  if (!window) return '';
+  if (window.resetsAt == null) return window.resets || '';
+  const s = Math.max(0, Math.floor(window.resetsAt - Date.now() / 1000));
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+  if (d > 0) return `resets in ${d} d ${h} hr`;
+  if (h > 0) return `resets in ${h} hr ${m} min`;
+  if (m > 0) return `resets in ${m} min`;
+  return 'resets in under a minute';
+}
+
+const accountKey = (account) => account.name ?? '';
+
+// Most room first: the Mac's verdict on top, then its score (budget left
+// against time left), the ones not read yet, and the refused ones last.
+function rankAccounts(list) {
+  const score = (a) => (a.best ? 1e9 : a.problem ? -1e9 : a.room ?? -1e8);
+  return [...list].sort((a, b) => score(b) - score(a));
+}
+
+// The order is fixed when the sheet opens, so a row never moves away from
+// under a finger while the numbers refresh.
+let accountOrder = null;
+
+function renderAccounts(reorder = false) {
+  if (reorder || !accountOrder) accountOrder = rankAccounts(state.accounts).map(accountKey);
+  const position = (a) => { const i = accountOrder.indexOf(accountKey(a)); return i < 0 ? 1e6 : i; };
   const bar = (label, window, extra = '') => {
     const p = window?.percent;
     const level = p >= 85 ? 'l2' : p >= 60 ? 'l1' : '';
     return `<span${extra}>${label}</span><div class="bar"><i class="${level}" style="width:${p ?? 0}%"></i></div><span class="n">${percent(window)}</span>`;
   };
+  const resets = (account) => {
+    const both = [resetsIn(account.session), resetsIn(account.week)];
+    if (!both[0] && !both[1]) return '';
+    return both.map((text) => `<span></span><span class="reset">${esc(text)}</span>`).join('');
+  };
   // A refused account has no numbers to show: one short line says why,
   // the full message is there on hover.
-  $('#accountList').innerHTML = state.accounts.map((account, index) => `
-    <button class="account${account.active ? ' active' : ''}${account.problem ? ' refused' : ''}" data-index="${index}">
-      <div class="name"><span>${esc(account.label)}</span>${account.active ? '<span class="badge">in use</span>' : ''}</div>
+  const html = [...state.accounts].sort((a, b) => position(a) - position(b)).map((account) => {
+    const tags = (account.best ? '<span class="badge best">most room</span>' : '')
+      + (account.active ? '<span class="badge">in use</span>' : '');
+    return `
+    <button class="account${account.active ? ' active' : ''}${account.problem ? ' refused' : ''}" data-key="${esc(accountKey(account))}">
+      <div class="name"><span>${esc(account.label)}</span>${tags ? `<span class="tags">${tags}</span>` : ''}</div>
       ${account.problem
-        ? `<div class="problem" title="${esc(account.problem)}">Token rejected</div>`
-        : `<div class="bars">${bar('5h', account.session)}${bar('Week', account.week, ' class="wk"')}</div>`}
-    </button>`).join('');
+        ? `<div class="problem" title="${esc(account.problem)}">${esc(account.problemShort || 'Token rejected')}</div>`
+        : `<div class="bars">${bar('5h', account.session)}${bar('Week', account.week, ' class="wk"')}${resets(account)}</div>`}
+    </button>`;
+  }).join('');
+  // Only when something changed: a list rebuilt under the pointer can swallow a click.
+  const list = $('#accountList');
+  if (list.dataset.html !== html) { list.innerHTML = html; list.dataset.html = html; }
 }
 
 $('#accountChip').addEventListener('click', () => {
   if (!state) return;
-  renderAccounts();
+  renderAccounts(true);
   $('#sheet').hidden = false;
 });
 $('#sheetClose').addEventListener('click', () => { $('#sheet').hidden = true; });
@@ -720,7 +766,7 @@ document.addEventListener('keydown', (event) => {
 $('#accountList').addEventListener('click', async (event) => {
   const row = event.target.closest('.account');
   if (!row) return;
-  const account = state.accounts[Number(row.dataset.index)];
+  const account = state.accounts.find((a) => accountKey(a) === row.dataset.key);
   if (!account || account.active) return;
   if (!confirm(`Move every open conversation to ${account.label}?`)) return;
   try {
@@ -1102,8 +1148,28 @@ async function refreshBell() {
     const registration = await navigator.serviceWorker.getRegistration();
     on = !!(registration && await registration.pushManager.getSubscription());
   }
-  $('#bellBtn').classList.toggle('on', on);
+  // Once they are on the bell has nothing left to say; turning them off
+  // again lives in the account sheet.
+  $('#bellBtn').hidden = on;
+  $('#pushOff').hidden = !on;
 }
+
+async function pushOff() {
+  if (!confirm('Turn notifications off on this device?')) return;
+  try {
+    const registration = await navigator.serviceWorker.ready;
+    const subscription = await registration.pushManager.getSubscription();
+    if (subscription) {
+      await api('/api/push/unsubscribe', { endpoint: subscription.endpoint });
+      await subscription.unsubscribe();
+    }
+    await refreshBell();
+    toast('Notifications off');
+  } catch (error) {
+    if (error.status !== 401) toast(error.message || 'Could not turn notifications off');
+  }
+}
+$('#pushOff').addEventListener('click', pushOff);
 
 function fromBase64url(text) {
   const binary = atob(text.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((text.length + 3) % 4));
@@ -1120,19 +1186,7 @@ $('#bellBtn').addEventListener('click', async () => {
       ? 'Add ClaudeHub to your Home Screen first, then turn notifications on from there.'
       : 'This browser cannot show notifications.');
   }
-  const turningOff = $('#bellBtn').classList.contains('on');
   try {
-    if (turningOff) {
-      if (!confirm('Turn notifications off on this device?')) return;
-      const registration = await navigator.serviceWorker.ready;
-      const subscription = await registration.pushManager.getSubscription();
-      if (subscription) {
-        await api('/api/push/unsubscribe', { endpoint: subscription.endpoint });
-        await subscription.unsubscribe();
-      }
-      await refreshBell();
-      return toast('Notifications off');
-    }
     // First, while the tap still counts: Safari only asks in response to one.
     const permission = await Notification.requestPermission();
     if (permission !== 'granted') {
