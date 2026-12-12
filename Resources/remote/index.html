@@ -1393,6 +1393,17 @@ input.addEventListener('paste', (event) => {
   }
 });
 
+// Pasting with the message box not focused, say after a click in the
+// conversation: ⌘V still lands in the message. The box takes the focus as
+// the keys go down, before the browser pastes, so the paste above handles it.
+const typing = (el) => el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+document.addEventListener('keydown', (event) => {
+  if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'v' || event.altKey) return;
+  if (!chat || $('#chat').hidden || typing(document.activeElement)) return;
+  if ([...document.querySelectorAll('.sheet, .overlay')].some((el) => !el.hidden)) return;
+  input.focus();
+});
+
 // Dropping files anywhere on the conversation (a laptop).
 let dragDepth = 0;
 const carriesFiles = (event) => [...(event.dataTransfer?.types || [])].includes('Files');
