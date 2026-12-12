@@ -330,10 +330,13 @@ final class RemoteAccess: ObservableObject {
         var id: String { host }
     }
 
-    /// Tailscale first — it works from anywhere — then this network.
+    /// Tailscale first — it works from anywhere — then this network, then any
+    /// other VPN this Mac is on.
     static func addresses() -> [Address] {
+        let tailscaleHere = hasTailscale
         var tailscale: [Address] = []
         var local: [Address] = []
+        var otherVPNs: [Address] = []
         var pointer: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&pointer) == 0, let first = pointer else { return [] }
         defer { freeifaddrs(pointer) }
@@ -348,7 +351,13 @@ final class RemoteAccess: ObservableObject {
             let ip = String(cString: host)
             let bytes = ip.split(separator: ".").compactMap { UInt8($0) }
             if RemoteServer.isTailscale(v4: bytes) {
-                tailscale.append(Address(host: ip, kind: "Tailscale — works from anywhere"))
+                // The range is shared address space: WireGuard and other VPNs
+                // hand out the same 100.x addresses Tailscale does.
+                if tailscaleHere {
+                    tailscale.append(Address(host: ip, kind: "Tailscale — works from anywhere"))
+                } else {
+                    otherVPNs.append(Address(host: ip, kind: "VPN — only devices on that VPN"))
+                }
             } else if RemoteServer.isPrivate(v4: bytes) {
                 local.append(Address(host: ip, kind: "This network only"))
             }
@@ -356,6 +365,14 @@ final class RemoteAccess: ObservableObject {
         if let name = SCDynamicStoreCopyLocalHostName(nil) as String? {
             local.insert(Address(host: "\(name).local", kind: "This network only"), at: 0)
         }
-        return tailscale + local
+        return tailscale + local + otherVPNs
+    }
+
+    /// Whether the Tailscale app is installed: the App Store build or the
+    /// standalone one.
+    private static var hasTailscale: Bool {
+        ["io.tailscale.ipn.macos", "io.tailscale.ipn.macsys"].contains {
+            NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil
+        }
     }
 }
