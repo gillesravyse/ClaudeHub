@@ -463,6 +463,10 @@ final class TerminalManager: NSObject, ObservableObject {
                   let wanted = tab.profile ?? TokenStore.activeProfile {
             fellBack[tab.id] = wanted
         }
+        // sudo in a command Claude runs asks you, here or on the phone.
+        if tab.isConversation {
+            for (key, value) in SudoAsk.shared.environment(for: tab.id) { env[key] = value }
+        }
         let envArray = env.map { "\($0.key)=\($0.value)" }
         // Before the process starts, so nothing it writes is missed.
         forgetBackgroundWork(of: tab.id)
@@ -564,6 +568,14 @@ final class TerminalManager: NSObject, ObservableObject {
 
     /// The saved account this tab was meant to run as but could not.
     func fallbackAccount(of tabID: String) -> String? { fellBack[tabID] }
+
+    /// The tab whose `claude` process is `pid`, if any.
+    func tab(runningProcess pid: pid_t) -> String? {
+        terminals.first { !deadTabs.contains($0.key) && $0.value.process.running && $0.value.process.shellPid == pid }?.key
+    }
+
+    /// A sudo question came or went: the dots read it.
+    func noteSudo() { generation += 1 }
 
     /// A running conversation on another account than the one new sessions
     /// use — and not one opened as a particular account on purpose. A restart
@@ -676,6 +688,8 @@ final class TerminalManager: NSObject, ObservableObject {
     func activity(of tabID: String) -> TerminalActivity {
         if deadTabs.contains(tabID) { return .dead }
         guard terminals[tabID] != nil else { return .stopped }
+        // Waiting on your password for sudo: it is you it waits for.
+        if SudoAsk.shared.request(for: tabID) != nil { return .needsInput }
         let state = activity[tabID] ?? .idle
         // Unread only colours a session that is otherwise sitting quiet: a
         // question or a new answer coming in outranks it.

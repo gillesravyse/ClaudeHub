@@ -13,6 +13,12 @@ let package = Package(
             dependencies: ["SwiftTerm"],
             path: "Sources/ClaudeHub",
             swiftSettings: [.swiftLanguageMode(.v5)]
-        )
+        ),
+        // What sudo runs for a password inside a ClaudeHub session — see SudoAsk.
+        .executableTarget(
+            name: "ClaudeHubAskpass",
+            path: "Sources/ClaudeHubAskpass",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
     ]
 )

@@ -404,6 +404,28 @@ body.wide .sheet .plain { display: none; }
 #viewer .viewer-body.picture img { max-width: 100%; height: auto; }
 #viewer iframe { flex: 1; width: 100%; height: 100%; border: 0; background: #fff; }
 #viewer a.chip { text-decoration: none; }
+/* Sudo */
+.sudo {
+  margin: 0 10px 8px; padding: 12px; border-radius: 12px; flex: none;
+  background: var(--card); border: 1px solid color-mix(in srgb, var(--orange) 55%, var(--line));
+}
+.sudo-head { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; }
+.sudo-head .i { width: 17px; height: 17px; color: var(--orange); flex: none; }
+.sudo-command {
+  margin: 8px 0; padding: 8px 10px; border-radius: 8px; background: var(--code-bg); font-size: 12px;
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22vh; overflow: auto;
+}
+.sudo-form { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.sudo-form input {
+  flex: 1 1 100%; font: inherit; font-size: 16px; color: var(--fg); background: var(--bg);
+  border: 1px solid var(--line); border-radius: 10px; padding: 8px 11px; outline: none;
+}
+.sudo-form input:focus { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
+.sudo-form button { padding: 8px 14px; border-radius: 10px; font-weight: 600; font-size: 14px; }
+.sudo-allow { background: var(--accent); color: #fff; }
+.sudo-refuse { color: var(--muted); margin-left: auto; }
+.sudo-note { margin-top: 6px; font-size: 12px; color: var(--muted); }
+@media (min-width: 760px) { .sudo { margin-left: max(10px, calc((100% - 760px) / 2)); margin-right: max(10px, calc((100% - 760px) / 2)); } }
 </style>
 </head>
 <body>
@@ -460,6 +482,7 @@ body.wide .sheet .plain { display: none; }
   </header>
   <main class="scroll" id="messages"></main>
   <button class="jump" id="jump" hidden aria-label="Jump to the latest"><i data-icon="down"></i></button>
+  <div class="sudo" id="sudo" hidden></div>
   <div class="question" id="question" hidden></div>
   <div class="status" id="status"></div>
   <div class="keys" id="keys" hidden>
@@ -554,6 +577,7 @@ const ICONS = {
   link: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18"/>',
   page: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/>',
+  lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
 };
 const icon = (name, cls = 'i') => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"`
   + ` stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
@@ -1178,6 +1202,7 @@ async function pollChat() {
     chat.next = data.next;
   }
   renderChrome(data);
+  renderSudo(data.tab);
   if (chat.first || nearBottom) box.scrollTop = box.scrollHeight;
   chat.first = false;
 }
@@ -1526,6 +1551,77 @@ function closeViewer() {
 }
 $('#viewerClose').addEventListener('click', closeViewer);
 document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && !$('#viewer').hidden) closeViewer(); });
+
+// ---------- sudo: Claude ran a command as administrator, and the Mac asks
+// you for its password. It is sealed for the Mac before it leaves this device,
+// so nothing in between can read it, and it is kept nowhere.
+
+let sudoAsk = null;   // the request on screen
+function renderSudo(tab) {
+  const box = $('#sudo');
+  const ask = serverCan('sudo') ? tab.sudo : null;
+  if (!ask) {
+    if (sudoAsk) { box.hidden = true; box.innerHTML = ''; sudoAsk = null; }
+    return;
+  }
+  // The question on screen is this one; the card says it better.
+  $('#question').hidden = true;
+  if (sudoAsk?.id === ask.id) return;   // keep what is being typed
+  sudoAsk = ask;
+  const sealed = !!window.crypto?.subtle;
+  box.innerHTML = `
+    <div class="sudo-head">${icon('lock')}<span>Claude wants to run this as administrator</span></div>
+    <pre class="sudo-command">${esc(ask.command)}</pre>
+    <form class="sudo-form" id="sudoForm" autocomplete="off">
+      <input type="password" id="sudoPassword" autocomplete="off" autocapitalize="off" spellcheck="false"
+             placeholder="Password of the Mac" aria-label="Password of the Mac">
+      <button type="button" class="sudo-refuse" id="sudoRefuse">Don't allow</button>
+      <button type="submit" class="sudo-allow">Allow</button>
+    </form>
+    <div class="sudo-note">${sealed ? 'Sealed for your Mac before it leaves this device. Kept nowhere.'
+      : 'This address is not https, so the password goes as it is: only do this at home.'}</div>`;
+  box.hidden = false;
+  if (fineKeyboard) setTimeout(() => $('#sudoPassword')?.focus(), 50);
+}
+
+async function sealFor(ask, password) {
+  const subtle = window.crypto.subtle;
+  const utf8 = (text) => new TextEncoder().encode(text);
+  const b64 = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer)))
+    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const server = await subtle.importKey('raw', fromBase64url(ask.key), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+  const mine = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const bits = await subtle.deriveBits({ name: 'ECDH', public: server }, mine.privateKey, 256);
+  const hkdf = await subtle.importKey('raw', bits, 'HKDF', false, ['deriveKey']);
+  const key = await subtle.deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt: utf8(ask.id), info: utf8('claudehub-sudo') },
+    hkdf, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+  const iv = window.crypto.getRandomValues(new Uint8Array(12));
+  const data = await subtle.encrypt({ name: 'AES-GCM', iv }, key, utf8(password));
+  return { epk: b64(await subtle.exportKey('raw', mine.publicKey)), iv: b64(iv), data: b64(data) };
+}
+
+async function answerSudo(refuse) {
+  const ask = sudoAsk;
+  const field = $('#sudoPassword');
+  if (!ask || !chat || !field) return;
+  const password = field.value;
+  if (!refuse && !password) return field.focus();
+  field.value = '';
+  try {
+    const body = { id: chat.id, ask: ask.id };
+    if (refuse) body.cancel = true;
+    else if (window.crypto?.subtle) body.sealed = await sealFor(ask, password);
+    else body.password = password;
+    await api('/api/sudo', body);
+    toast(refuse ? 'Not allowed. sudo stops.' : 'Sent to the Mac.');
+  } catch (error) {
+    if (error.status !== 401) toast(error.message);
+  }
+  setTimeout(tick, 300);
+}
+$('#sudo').addEventListener('submit', (event) => { event.preventDefault(); answerSudo(false); });
+$('#sudo').addEventListener('click', (event) => { if (event.target.id === 'sudoRefuse') answerSudo(true); });
 
 // ---------- Sending
 

@@ -64,6 +64,7 @@ enum RemoteAPI {
         case ("POST", "/api/delete"): return delete(models, request)
         case ("POST", "/api/view"): return view(models, request)
         case ("POST", "/api/snapshot"): return snapshot(models, request)
+        case ("POST", "/api/sudo"): return sudo(models, request)
         case ("POST", "/api/account"): return switchAccount(models, request)
         case ("GET", "/api/push/key"): return .json(["key": RemotePush.shared.publicKey])
         case ("POST", "/api/push/subscribe"): return subscribe(request)
@@ -98,7 +99,7 @@ enum RemoteAPI {
                 // What this build of the server takes. The page is read from
                 // disk on every request, so a newer page can meet an app that
                 // has not been restarted yet, and it asks before it uses these.
-                "features": ["parts", "restart", "paste", "view", "snapshot", "suggest", "delete"]]
+                "features": ["parts", "restart", "paste", "view", "snapshot", "suggest", "delete", "sudo"]]
     }
 
     /// Every recent conversation in one list, open in a tab or not: what the
@@ -182,6 +183,12 @@ enum RemoteAPI {
             "activity": name(of: manager.activity(of: tab.id)),
             "cursor": tab.isCursor,
         ]
+        // sudo waiting on your password: what it will run, and the key the
+        // answer is sealed to.
+        if let ask = SudoAsk.shared.request(for: tab.id) {
+            info["sudo"] = ["id": ask.id, "command": ask.command, "key": SudoAsk.publicKey(of: ask),
+                            "since": ask.since.timeIntervalSince1970]
+        }
         if tab.isCursor {
             info["account"] = "Cursor"
         } else {
@@ -559,6 +566,34 @@ enum RemoteAPI {
             return .error("It could not be moved to the Trash on the Mac.", status: 500)
         }
         return .json(["ok": true])
+    }
+
+    // MARK: - sudo
+
+    /// Your answer to sudo's question: the password sealed to the request's
+    /// key, or a refusal. A plain password is taken only from this Mac or the
+    /// home network, where no server sits in between.
+    private static func sudo(_ m: Models, _ request: HTTPRequest) -> HTTPResponse {
+        let body = request.json
+        guard let tab = tab(m, body["id"] as? String), let ask = SudoAsk.shared.request(for: tab.id),
+              ask.id == body["ask"] as? String else {
+            return .error("sudo is no longer waiting for this.", status: 410)
+        }
+        if body["cancel"] as? Bool == true {
+            SudoAsk.shared.finish(ask.id, password: nil)
+            return .json(["ok": true])
+        }
+        if let sealed = body["sealed"] as? [String: Any] {
+            guard SudoAsk.shared.finish(ask.id, sealed: sealed) else {
+                return .error("The password could not be read. Try again.", status: 400)
+            }
+            return .json(["ok": true])
+        }
+        if let password = body["password"] as? String, !password.isEmpty, !RemoteAccess.isBridge(request) {
+            SudoAsk.shared.finish(ask.id, password: password)
+            return .json(["ok": true])
+        }
+        return .error("This browser cannot seal the password. Use the https address.", status: 400)
     }
 
     // MARK: - What a conversation opened on the Mac

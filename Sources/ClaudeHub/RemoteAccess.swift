@@ -407,6 +407,12 @@ final class RemoteAccess: ObservableObject {
                tags: ["raising_hand"])
     }
 
+    /// sudo waits for your password: worth a buzz when you are away.
+    func sudoRequested(_ tabID: String, title: String?, command: String) {
+        notify(about: tabID, title: "Password needed", message: "\(title ?? "Claude") · \(command)", priority: 5,
+               tags: ["key"])
+    }
+
     func sendTestNotification() {
         publish(title: "ClaudeHub", message: "Notifications from ClaudeHub reach this phone.",
                 priority: 3, tags: ["iphone"])

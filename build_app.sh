@@ -46,6 +46,12 @@ SIGN_IDENTITY="${CLAUDEHUB_SIGN_IDENTITY:-$(security find-identity -v -p codesig
     | awk -F'"' '/Developer ID Application|Apple Development/ {print $2; exit}')}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 
+# What sudo runs for a password inside a session: it asks ClaudeHub, which
+# asks you (see Sources/ClaudeHub/SudoAsk.swift).
+mkdir -p "$APP/Contents/Resources/bin"
+cp .build/release/ClaudeHubAskpass "$APP/Contents/Resources/bin/claudehub-askpass"
+codesign --force -s "$SIGN_IDENTITY" "$APP/Contents/Resources/bin/claudehub-askpass"
+
 # Bundled zoetrope (MIT, https://github.com/furkankly/zoetrope) — the session
 # flow graph. Vendor/zoetrope holds the universal binary assembled from the
 # official v0.1.0 release archives (checksums in PROVENANCE).
