@@ -8,6 +8,7 @@ enum RemoteAPI {
         case ("GET", "/"), ("GET", "/index.html"): return page()
         case ("GET", "/manifest.webmanifest"): return manifest()
         case ("GET", "/icon.png"): return icon()
+        case ("GET", "/sw.js"): return serviceWorker()
         default: break
         }
         guard request.path.hasPrefix("/api/") else { return .error("Not found", status: 404) }
@@ -27,6 +28,9 @@ enum RemoteAPI {
         case ("POST", "/api/new"): return newSession(models, request)
         case ("POST", "/api/start"): return start(models, request)
         case ("POST", "/api/account"): return switchAccount(models, request)
+        case ("GET", "/api/push/key"): return .json(["key": RemotePush.shared.publicKey])
+        case ("POST", "/api/push/subscribe"): return subscribe(request)
+        case ("POST", "/api/push/unsubscribe"): return unsubscribe(request)
         default: return .error("Not found", status: 404)
         }
     }
@@ -329,10 +333,36 @@ enum RemoteAPI {
         return .json(state(m))
     }
 
+    // MARK: - Notifications
+
+    /// The browser's own subscription object, as `PushSubscription.toJSON()`
+    /// gives it. A test goes to that device straight away, so turning
+    /// notifications on proves they arrive.
+    private static func subscribe(_ request: HTTPRequest) -> HTTPResponse {
+        let body = request.json
+        guard let endpoint = body["endpoint"] as? String, endpoint.hasPrefix("https://"),
+              let keys = body["keys"] as? [String: Any],
+              let p256dh = keys["p256dh"] as? String, let auth = keys["auth"] as? String else {
+            return .error("Not a push subscription.", status: 400)
+        }
+        RemotePush.shared.subscribe(.init(endpoint: endpoint, p256dh: p256dh, auth: auth))
+        RemotePush.shared.send(title: "Notifications are on",
+                               body: "You will hear when a session finishes or needs you while you are away from the Mac.",
+                               tab: nil, urgent: false, to: endpoint)
+        return .json(["ok": true])
+    }
+
+    private static func unsubscribe(_ request: HTTPRequest) -> HTTPResponse {
+        if let endpoint = request.json["endpoint"] as? String {
+            RemotePush.shared.unsubscribe(endpoint: endpoint)
+        }
+        return .json(["ok": true])
+    }
+
     // MARK: - The page
 
     private static func page() -> HTTPResponse {
-        guard let data = pageData else {
+        guard let data = resource("index.html") else {
             return HTTPResponse(status: 404, contentType: "text/plain; charset=utf-8",
                                 body: Data("The remote page is missing from this build.".utf8))
         }
@@ -340,18 +370,26 @@ enum RemoteAPI {
             status: 200, contentType: "text/html; charset=utf-8", body: data,
             headers: ["Content-Security-Policy":
                         "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-                        + "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'"])
+                        + "img-src 'self' data:; connect-src 'self'; worker-src 'self'; "
+                        + "frame-ancestors 'none'"])
+    }
+
+    /// What shows the notification when a push arrives, and opens the
+    /// session when it is tapped — with the app closed.
+    private static func serviceWorker() -> HTTPResponse {
+        guard let data = resource("sw.js") else { return .error("Not found", status: 404) }
+        return HTTPResponse(status: 200, contentType: "text/javascript; charset=utf-8", body: data)
     }
 
     /// Bundled with the app; read from the source tree in a `swift run` build.
-    private static var pageData: Data? {
-        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("remote/index.html"),
+    private static func resource(_ name: String) -> Data? {
+        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("remote/\(name)"),
            let data = try? Data(contentsOf: bundled) {
             return data
         }
         let source = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Resources/remote/index.html")
+            .appendingPathComponent("Resources/remote/\(name)")
         return try? Data(contentsOf: source)
     }
 

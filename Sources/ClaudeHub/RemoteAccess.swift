@@ -97,10 +97,11 @@ final class RemoteAccess: ObservableObject {
         pairingCode = Self.makeCode()
         defaults.set(pairingCode, forKey: Keys.pairingCode)
         failures = [:]
+        RemotePush.shared.forgetAll()
     }
 
-    func pairingURL(host: String) -> String {
-        "http://\(host):\(port)/#pair=\(pairingCode)"
+    func pairingURL(for address: Address) -> String {
+        "\(address.base)/#pair=\(pairingCode)"
     }
 
     var statusLine: String {
@@ -270,12 +271,25 @@ final class RemoteAccess: ObservableObject {
                 priority: 3, tags: ["iphone"])
     }
 
+    /// Sends a test to every device that turned notifications on in the web app.
+    func sendTestPush() {
+        RemotePush.shared.send(title: "ClaudeHub", body: "Notifications from ClaudeHub reach this device.",
+                               tab: nil, urgent: false)
+    }
+
     /// Only while you are away from this Mac: at the desk, the dots and the
     /// banners already say it, and a phone buzzing along is noise.
+    ///
+    /// To the web app's own notifications, and to ntfy when a topic is set.
     private func notify(about tabID: String, title: String, message: String, priority: Int, tags: [String]) {
-        guard enabled, ntfyTarget != nil, Self.secondsSinceInput > 120 else { return }
+        guard enabled, Self.secondsSinceInput > 120 else { return }
         if let viewed = viewedAt[tabID], Date().timeIntervalSince(viewed) < 15 { return }
-        publish(title: title, message: message, priority: priority, tags: tags)
+        if RemotePush.shared.hasSubscribers {
+            RemotePush.shared.send(title: title, body: message, tab: tabID, urgent: priority >= 4)
+        }
+        if ntfyTarget != nil {
+            publish(title: title, message: message, priority: priority, tags: tags)
+        }
     }
 
     var ntfyTarget: (server: URL, topic: String)? {
@@ -327,7 +341,11 @@ final class RemoteAccess: ObservableObject {
     struct Address: Identifiable, Hashable {
         let host: String
         let kind: String
-        var id: String { host }
+        /// `http://host:port`, or the `https://` address Tailscale Serve gives.
+        var base: String
+        var id: String { base }
+        /// Only an HTTPS page may receive notifications.
+        var isSecure: Bool { base.hasPrefix("https://") }
     }
 
     /// Tailscale first — it works from anywhere — then this network, then any
@@ -354,18 +372,76 @@ final class RemoteAccess: ObservableObject {
                 // The range is shared address space: WireGuard and other VPNs
                 // hand out the same 100.x addresses Tailscale does.
                 if tailscaleHere {
-                    tailscale.append(Address(host: ip, kind: "Tailscale — works from anywhere"))
+                    tailscale.append(Address(host: ip, kind: "Tailscale — works from anywhere",
+                                             base: "http://\(ip):7861"))
                 } else {
-                    otherVPNs.append(Address(host: ip, kind: "VPN — only devices on that VPN"))
+                    otherVPNs.append(Address(host: ip, kind: "VPN — only devices on that VPN",
+                                             base: "http://\(ip):7861"))
                 }
             } else if RemoteServer.isPrivate(v4: bytes) {
-                local.append(Address(host: ip, kind: "This network only"))
+                local.append(Address(host: ip, kind: "This network only", base: "http://\(ip):7861"))
             }
         }
         if let name = SCDynamicStoreCopyLocalHostName(nil) as String? {
-            local.insert(Address(host: "\(name).local", kind: "This network only"), at: 0)
+            local.insert(Address(host: "\(name).local", kind: "This network only",
+                                 base: "http://\(name).local:7861"), at: 0)
         }
-        return tailscale + local + otherVPNs
+        // Tailscale Serve in front of this port: HTTPS on the tailnet, with a
+        // real certificate, which is what notifications need.
+        let served = servedOverHTTPS().map {
+            Address(host: $0, kind: "Tailscale HTTPS — anywhere, with notifications", base: "https://\($0)")
+        }
+        return (served.map { [$0] } ?? []) + tailscale + local + otherVPNs
+    }
+
+    /// The Tailscale command line, inside the app (App Store or standalone).
+    static let tailscaleCLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+
+    /// The `*.ts.net` name Tailscale Serve answers on for this port, if it does.
+    private static func servedOverHTTPS() -> String? {
+        guard let output = runTailscale(["serve", "status", "--json"]),
+              let json = (try? JSONSerialization.jsonObject(with: output)) as? [String: Any],
+              let web = json["Web"] as? [String: Any] else { return nil }
+        for (hostPort, value) in web {
+            let handlers = (value as? [String: Any])?["Handlers"] as? [String: Any] ?? [:]
+            let proxies = handlers.values.compactMap { ($0 as? [String: Any])?["Proxy"] as? String }
+            guard proxies.contains(where: { $0.hasSuffix(":7861") }) else { continue }
+            let host = hostPort.split(separator: ":").first.map(String.init) ?? hostPort
+            return host.hasSuffix(".") ? String(host.dropLast()) : host
+        }
+        return nil
+    }
+
+    /// Puts this port behind Tailscale Serve. Its answer when that cannot be
+    /// done yet — a tailnet that has not allowed Serve hands back the link
+    /// that allows it.
+    static func serveOverHTTPS() -> String {
+        guard FileManager.default.isExecutableFile(atPath: tailscaleCLI) else {
+            return "Tailscale is not installed on this Mac."
+        }
+        let output = runTailscale(["serve", "--bg", "7861"], timeout: 15)
+            .flatMap { String(data: $0, encoding: .utf8) }?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return output?.nonEmpty ?? "Tailscale did not answer."
+    }
+
+    /// Runs the Tailscale CLI and gives back what it printed, or nil when it
+    /// is not installed or did not finish in time.
+    private static func runTailscale(_ arguments: [String], timeout: TimeInterval = 4) -> Data? {
+        guard FileManager.default.isExecutableFile(atPath: tailscaleCLI) else { return nil }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: tailscaleCLI)
+        process.arguments = arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        do { try process.run() } catch { return nil }
+        let deadline = DispatchWorkItem { if process.isRunning { process.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        deadline.cancel()
+        return data
     }
 
     /// Whether the Tailscale app is installed: the App Store build or the
