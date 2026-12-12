@@ -75,7 +75,68 @@ enum RemoteAPI {
                 return a != b ? a < b : lhs.offset < rhs.offset
             }
             .map { describe($0.element) }
-        return ["tabs": chats, "accounts": accounts(m), "mac": RemoteAccess.computerName]
+        return ["tabs": chats, "sessions": sessions(m), "accounts": accounts(m),
+                "mac": RemoteAccess.computerName]
+    }
+
+    /// Every recent conversation in one list, open in a tab or not: what the
+    /// app shows first, sorted into needs-you, working and recent by the page.
+    /// An open tab speaks for its session — its live status, its account.
+    private static func sessions(_ m: Models) -> [[String: Any]] {
+        let manager = TerminalManager.shared
+        let hidden = m.store.hiddenSessionIDs
+        var openBySession: [String: TerminalTab] = [:]
+        for tab in m.tabs.tabs where tab.isChat {
+            if let id = tab.sessionID { openBySession[id] = tab }
+        }
+        var seen = Set<String>()
+        var list: [[String: Any]] = []
+
+        func entry(tab: TerminalTab?, session: ClaudeSession?, project: String) -> [String: Any] {
+            var item: [String: Any] = ["project": project]
+            if let session {
+                item["session"] = session.id
+                item["title"] = session.title
+                item["last"] = session.lastActivity.timeIntervalSince1970
+                item["cursor"] = session.isCursor
+            }
+            if let tab {
+                let open = describe(tab)
+                item["tab"] = tab.id
+                item["title"] = item["title"] ?? open["title"]
+                item["activity"] = open["activity"]
+                item["account"] = open["account"]
+                item["cursor"] = tab.isCursor
+                if let limit = open["limit"] { item["limit"] = limit }
+                if let since = manager.workingSince(of: tab.id) { item["workingSince"] = since.timeIntervalSince1970 }
+                if let finished = manager.finishedAt(tab.id)?.timeIntervalSince1970,
+                   finished > (item["last"] as? Double ?? 0) {
+                    item["last"] = finished
+                }
+                if item["last"] == nil, let launched = manager.launchDate(of: tab.id) {
+                    item["last"] = launched.timeIntervalSince1970
+                }
+            } else {
+                item["activity"] = "closed"
+            }
+            return item
+        }
+
+        let recent = m.store.projects
+            .flatMap { project in project.sessions.map { (project.name, $0) } }
+            .filter { !hidden.contains($0.1.id) }
+            .sorted { $0.1.lastActivity > $1.1.lastActivity }
+            .prefix(80)
+        for (project, session) in recent {
+            seen.insert(session.id)
+            list.append(entry(tab: openBySession[session.id], session: session, project: project))
+        }
+        // Open tabs the sidebar does not know yet: a new session before its
+        // first answer, a Cursor chat still finding its id.
+        for tab in m.tabs.tabs where tab.isChat && !(tab.sessionID.map(seen.contains) ?? false) {
+            list.append(entry(tab: tab, session: nil, project: TabsModel.folderName(tab.cwd)))
+        }
+        return list
     }
 
     /// The ones that want you first, then the ones at work.
@@ -444,7 +505,7 @@ enum RemoteAPI {
             status: 200, contentType: "text/html; charset=utf-8", body: data,
             headers: ["Content-Security-Policy":
                         "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-                        + "img-src 'self' data:; connect-src 'self'; worker-src 'self'; "
+                        + "img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; "
                         + "frame-ancestors 'none'"])
     }
 
