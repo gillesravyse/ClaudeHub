@@ -160,17 +160,27 @@ textarea:focus { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 .overlay pre { flex: 1; margin: 0; border-radius: 0; font-size: 11px; white-space: pre; }
 
-.sheet { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 15; display: flex; align-items: flex-end; }
+.sheet { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 15; display: flex; align-items: flex-end; justify-content: center; }
 .sheet-card {
-  width: 100%; max-height: 85vh; overflow-y: auto; background: var(--bg); border-radius: 16px 16px 0 0;
+  width: 100%; max-width: 560px; max-height: 85vh; overflow-y: auto; background: var(--bg); border-radius: 16px 16px 0 0;
   padding: 16px 16px calc(env(safe-area-inset-bottom) + 16px);
 }
 .sheet-card h2 { margin: 0 0 4px; font-size: 18px; }
-.account { display: block; width: 100%; text-align: left; padding: 12px; border-radius: 12px; border: 1px solid var(--line); margin-top: 8px; }
+/* One account: the name, then both limits on a single line. */
+.account { display: block; width: 100%; text-align: left; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); margin-top: 6px; }
 .account.active { border-color: var(--accent); }
-.account .name { font-weight: 500; display: flex; justify-content: space-between; gap: 8px; }
-.bars { display: grid; grid-template-columns: 44px 1fr 40px; gap: 4px 8px; align-items: center; margin-top: 8px; font-size: 12px; color: var(--muted); }
-.bar { height: 6px; border-radius: 3px; background: var(--card); overflow: hidden; }
+.account.refused { opacity: .6; }
+.account .name { font-size: 15px; font-weight: 500; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.account .name > span:first-child { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.account .problem { font-size: 12px; color: var(--red); margin-top: 4px; }
+@media (hover: hover) { .account:not(.active):hover { background: var(--card); } }
+.bars {
+  display: grid; grid-template-columns: auto 1fr 30px auto 1fr 30px; gap: 0 6px; align-items: center;
+  margin-top: 5px; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums;
+}
+.bars .n { text-align: right; }
+.bars .wk { margin-left: 8px; }
+.bar { height: 4px; border-radius: 2px; background: var(--card); overflow: hidden; }
 .bar i { display: block; height: 100%; background: var(--green); }
 .bar i.l1 { background: var(--orange); } .bar i.l2 { background: var(--red); }
 .plain { display: block; width: 100%; margin-top: 14px; padding: 12px; border-radius: 12px; background: var(--card); font-weight: 500; }
@@ -249,6 +259,15 @@ body.wide #pair, body.wide #login { grid-column: 1 / -1; }
 body.wide #home { border-right: 1px solid var(--line); grid-column: 1; grid-row: 1; }
 body.wide #chat, body.wide #placeholder { grid-column: 2; grid-row: 1; min-width: 0; }
 body.wide .back { display: none; }
+/* On a laptop the sheets drop down under the header of the list, the size
+   of that column, instead of covering the whole screen. */
+body.wide .sheet { background: none; align-items: flex-start; justify-content: flex-start; }
+body.wide .sheet-card {
+  width: 360px; max-height: calc(100dvh - 72px); margin: 58px 0 0 10px; padding: 14px;
+  border-radius: 14px; border: 1px solid var(--line); box-shadow: 0 12px 40px rgba(0,0,0,.3);
+}
+body.wide .sheet-card h2 { font-size: 16px; }
+body.wide .sheet .plain { display: none; }
 </style>
 </head>
 <body>
@@ -671,16 +690,19 @@ $('#homeList').addEventListener('click', async (event) => {
 // ---------- Accounts
 
 function renderAccounts() {
-  const bar = (label, window) => {
+  const bar = (label, window, extra = '') => {
     const p = window?.percent;
     const level = p >= 85 ? 'l2' : p >= 60 ? 'l1' : '';
-    return `<span>${label}</span><div class="bar"><i class="${level}" style="width:${p ?? 0}%"></i></div><span>${percent(window)}</span>`;
+    return `<span${extra}>${label}</span><div class="bar"><i class="${level}" style="width:${p ?? 0}%"></i></div><span class="n">${percent(window)}</span>`;
   };
+  // A refused account has no numbers to show: one short line says why,
+  // the full message is there on hover.
   $('#accountList').innerHTML = state.accounts.map((account, index) => `
-    <button class="account${account.active ? ' active' : ''}" data-index="${index}">
+    <button class="account${account.active ? ' active' : ''}${account.problem ? ' refused' : ''}" data-index="${index}">
       <div class="name"><span>${esc(account.label)}</span>${account.active ? '<span class="badge">in use</span>' : ''}</div>
-      ${account.problem ? `<div class="meta" style="color:var(--red);white-space:normal">${esc(account.problem)}</div>` : ''}
-      <div class="bars">${bar('5h', account.session)}${bar('Week', account.week)}</div>
+      ${account.problem
+        ? `<div class="problem" title="${esc(account.problem)}">Token rejected</div>`
+        : `<div class="bars">${bar('5h', account.session)}${bar('Week', account.week, ' class="wk"')}</div>`}
     </button>`).join('');
 }
 
@@ -691,6 +713,10 @@ $('#accountChip').addEventListener('click', () => {
 });
 $('#sheetClose').addEventListener('click', () => { $('#sheet').hidden = true; });
 $('#sheet').addEventListener('click', (event) => { if (event.target.id === 'sheet') $('#sheet').hidden = true; });
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  for (const sheet of document.querySelectorAll('.sheet')) sheet.hidden = true;
+});
 $('#accountList').addEventListener('click', async (event) => {
   const row = event.target.closest('.account');
   if (!row) return;
