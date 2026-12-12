@@ -61,6 +61,7 @@ enum RemoteAPI {
         case ("POST", "/api/new"): return newSession(models, request)
         case ("POST", "/api/start"): return start(models, request)
         case ("POST", "/api/restart"): return restart(models, request)
+        case ("POST", "/api/delete"): return delete(models, request)
         case ("POST", "/api/view"): return view(models, request)
         case ("POST", "/api/snapshot"): return snapshot(models, request)
         case ("POST", "/api/account"): return switchAccount(models, request)
@@ -97,7 +98,7 @@ enum RemoteAPI {
                 // What this build of the server takes. The page is read from
                 // disk on every request, so a newer page can meet an app that
                 // has not been restarted yet, and it asks before it uses these.
-                "features": ["parts", "restart", "paste", "view", "snapshot", "suggest"]]
+                "features": ["parts", "restart", "paste", "view", "snapshot", "suggest", "delete"]]
     }
 
     /// Every recent conversation in one list, open in a tab or not: what the
@@ -527,6 +528,37 @@ enum RemoteAPI {
         // No window to start it from a phone.
         if !manager.isRunning(tab.id) { _ = manager.terminal(for: tab) }
         return .json(["ok": true, "tab": describe(tab)])
+    }
+
+    /// Deletes a conversation the way Delete Session… does on the Mac: its
+    /// tab closes and its transcript goes to the Trash, where it can still be
+    /// fished out. Asks first (409, `working`) when that would cut work off.
+    private static func delete(_ m: Models, _ request: HTTPRequest) -> HTTPResponse {
+        let body = request.json
+        let force = body["force"] as? Bool == true
+        let manager = TerminalManager.shared
+        let openTab = tab(m, body["tab"] as? String)
+        guard let id = (body["session"] as? String) ?? openTab?.sessionID else {
+            // A new chat Claude has not written anything for yet: only its tab.
+            guard let openTab else { return .error("That session is gone.", status: 410) }
+            if !force, let work = manager.workInProgress(of: openTab) {
+                return .error(work, status: 409, extra: ["code": "working", "work": work])
+            }
+            m.tabs.close(openTab.id)
+            return .json(["ok": true])
+        }
+        guard let session = m.store.projects.lazy.flatMap(\.sessions).first(where: { $0.id == id }) else {
+            return .error("That session is gone.", status: 410)
+        }
+        if !force, let work = m.tabs.tabs.lazy
+            .filter({ $0.sessionID == id }).compactMap(manager.workInProgress(of:)).first {
+            return .error(work, status: 409, extra: ["code": "working", "work": work])
+        }
+        m.tabs.closeTabs(forSessionIDs: [id])
+        guard m.store.delete([session]).isEmpty else {
+            return .error("It could not be moved to the Trash on the Mac.", status: 500)
+        }
+        return .json(["ok": true])
     }
 
     // MARK: - What a conversation opened on the Mac
