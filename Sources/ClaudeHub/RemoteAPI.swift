@@ -87,7 +87,11 @@ enum RemoteAPI {
             }
             .map { describe($0.element) }
         return ["tabs": chats, "sessions": sessions(m), "accounts": accounts(m),
-                "mac": RemoteAccess.computerName]
+                "mac": RemoteAccess.computerName,
+                // What this build of the server takes. The page is read from
+                // disk on every request, so a newer page can meet an app that
+                // has not been restarted yet, and it asks before it uses these.
+                "features": ["parts", "restart"]]
     }
 
     /// Every recent conversation in one list, open in a tab or not: what the
