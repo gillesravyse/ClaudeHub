@@ -38,7 +38,7 @@ enum OpenedFiles {
         var variables = ["HOME": FileManager.default.homeDirectoryForCurrentUser.path]
         var directory = cwd ?? FileManager.default.homeDirectoryForCurrentUser.path
         var found: [String] = []
-        for words in simpleCommands(command, variables: &variables) {
+        for words in simpleCommands(withoutHeredocs(command), variables: &variables) {
             guard let first = words.first?.text else { continue }
             if first == "cd", words.count > 1, let dir = words[1].resolved {
                 directory = absolute(dir, from: directory)
@@ -58,11 +58,37 @@ enum OpenedFiles {
                 if word.text.hasPrefix("-") { continue }
                 // `$(ls -t *.png | head -1)` and the like: no way to know.
                 guard let value = word.resolved else { continue }
-                if value.contains("://") { found.append(value) } else { found.append(absolute(value, from: directory)) }
+                if value.contains("://") { found.append(value); continue }
+                let path = absolute(value, from: directory)
+                // `open shots/*.png`: the shell hands `open` the files themselves.
+                found += path.contains("*") || path.contains("?") ? expand(path) : [path]
             }
         }
         return found
     }
+
+    /// The command without the text it feeds in through `<<EOF … EOF`: a
+    /// file being written, a commit message, a script — words, not commands.
+    private static func withoutHeredocs(_ command: String) -> String {
+        guard command.contains("<<") else { return command }
+        let lines = command.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        var kept: [String] = []
+        var index = 0
+        while index < lines.count {
+            let line = lines[index]
+            kept.append(line)
+            index += 1
+            let range = NSRange(line.startIndex..., in: line)
+            for match in heredoc.matches(in: line, range: range) {
+                guard let delimiter = Range(match.range(at: 2), in: line).map({ String(line[$0]) }) else { continue }
+                while index < lines.count, lines[index].trimmingCharacters(in: .whitespaces) != delimiter { index += 1 }
+                index += 1
+            }
+        }
+        return kept.joined(separator: "\n")
+    }
+
+    private static let heredoc = try! NSRegularExpression(pattern: #"(?<!<)<<(?!<)-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1"#)
 
     private struct Word {
         var text: String
@@ -182,6 +208,15 @@ enum OpenedFiles {
         return commands
     }
 
+    private static func expand(_ pattern: String) -> [String] {
+        var result = glob_t()
+        defer { globfree(&result) }
+        guard glob(pattern, 0, nil, &result) == 0 else { return [pattern] }
+        let count = min(Int(result.gl_pathc), 24)
+        let paths = (0..<count).compactMap { result.gl_pathv[$0].map { String(cString: $0) } }
+        return paths.isEmpty ? [pattern] : paths
+    }
+
     private static func absolute(_ path: String, from directory: String) -> String {
         let url = path.hasPrefix("/") ? URL(fileURLWithPath: path)
             : URL(fileURLWithPath: directory).appendingPathComponent(path)
@@ -212,7 +247,9 @@ enum OpenedFiles {
         }
         let ext = (path as NSString).pathExtension.lowercased()
         let kind: String
-        if isDirectory.boolValue { kind = ext == "app" ? "app" : "folder" }
+        // `.env` and the like are not for showing elsewhere, whatever was opened.
+        if path.split(separator: "/").contains(where: { $0.hasPrefix(".") }) { kind = "hidden" }
+        else if isDirectory.boolValue { kind = ext == "app" ? "app" : "folder" }
         else if imageExtensions.contains(ext) { kind = "image" }
         else if htmlExtensions.contains(ext) { kind = "html" }
         else if ext == "pdf" { kind = "pdf" }

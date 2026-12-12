@@ -348,6 +348,33 @@ body.wide #sheet .sheet-card { width: 420px; margin: 0 0 var(--above, 120px) 10p
 body.wide #sheet h2, body.wide #sheet .lede { padding: 0 10px; }
 body.wide .sheet-card h2 { font-size: 16px; }
 body.wide .sheet .plain { display: none; }
+/* Viewer and opened cards */
+.opened { margin: .2em 0 1.1em; padding-left: 20px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.opened-item {
+  display: flex; align-items: center; gap: 10px; width: 100%; max-width: 520px; padding: 9px 12px;
+  border-radius: 10px; background: var(--card); border: 1px solid var(--line); font-size: 14px;
+  color: var(--fg); text-decoration: none; text-align: left;
+}
+@media (hover: hover) { .opened-item:not(.quiet):hover { background: var(--hover); } }
+.opened-item .i { width: 17px; height: 17px; color: var(--muted); flex: none; }
+.opened-item .name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.opened-item .act { color: var(--accent); font-weight: 600; font-size: 13px; flex: none; }
+.opened-item.quiet { background: none; color: var(--muted); font-size: 13px; padding: 2px 0; border: 0; }
+.opened-item.quiet .i { width: 15px; height: 15px; }
+.opened-picture {
+  display: block; max-width: min(100%, 520px); padding: 0; border-radius: 10px; overflow: hidden;
+  background: var(--card); border: 1px solid var(--line); cursor: zoom-in;
+}
+.opened-picture img { display: block; max-width: 100%; max-height: 360px; object-fit: contain; }
+.opened-picture.loading { width: 180px; height: 110px; }
+.opened-picture.loading img { display: none; }
+#viewer { z-index: 12; }
+#viewer header { gap: 8px; }
+#viewer .viewer-body { flex: 1; min-height: 0; overflow: auto; background: var(--card); display: flex; }
+#viewer .viewer-body.picture { display: block; text-align: center; }
+#viewer .viewer-body.picture img { max-width: 100%; height: auto; }
+#viewer iframe { flex: 1; width: 100%; height: 100%; border: 0; background: #fff; }
+#viewer a.chip { text-decoration: none; }
 </style>
 </head>
 <body>
@@ -430,6 +457,15 @@ body.wide .sheet .plain { display: none; }
   </form>
 </section>
 
+<div class="overlay" id="viewer" hidden>
+  <header>
+    <div class="titles"><h1 id="viewerTitle"></h1><div class="sub">Opened on the Mac</div></div>
+    <a class="chip" id="viewerOpen" target="_blank" rel="noopener">New tab</a>
+    <button class="chip" id="viewerClose">Done</button>
+  </header>
+  <div class="viewer-body" id="viewerBody"></div>
+</div>
+
 <div class="overlay" id="screen" hidden>
   <header>
     <div class="titles"><h1>Terminal</h1><div class="sub">What the Mac shows, read-only</div></div>
@@ -482,6 +518,10 @@ const ICONS = {
   image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/>',
   file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
   text: '<path d="M4 6h16M4 12h16M4 18h10"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
+  link: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18"/>',
+  page: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/>',
 };
 const icon = (name, cls = 'i') => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"`
   + ` stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
@@ -544,6 +584,7 @@ function authHeaders() {
   };
 }
 
+let misses = 0;
 async function api(path, body) {
   const init = { headers: authHeaders(), cache: 'no-store' };
   if (body !== undefined) {
@@ -552,7 +593,13 @@ async function api(path, body) {
     init.body = JSON.stringify(body);
   }
   let response;
-  try { response = await fetch(path, init); } catch (error) { $('#offline').hidden = false; throw error; }
+  try { response = await fetch(path, init); } catch (error) {
+    // One miss is a blip on the way (Wi-Fi, the bridge); two in a row is news.
+    misses += 1;
+    if (misses >= 2) $('#offline').hidden = false;
+    throw error;
+  }
+  misses = 0;
   $('#offline').hidden = true;
   const data = await response.json().catch(() => ({}));
   if (response.status === 401 && data.code === 'login') show('login');
@@ -936,6 +983,8 @@ window.addEventListener('popstate', (event) => {
 async function pollChat() {
   if (!chat) return;
   const id = chat.id;
+  // What the Mac can show is in the state; a chat opened first thing needs it.
+  if (!state) { try { state = await api('/api/state'); } catch { /* shown by api() */ } }
   let data;
   try {
     data = await api(`/api/tab?id=${encodeURIComponent(id)}&from=${chat.next}`);
@@ -1000,6 +1049,7 @@ function addTool(box, entry) {
 function appendEntries(box, entries) {
   for (const entry of entries) {
     if (entry.role === 'tool') { addTool(box, entry); continue; }
+    if (entry.role === 'opened') { addOpened(box, entry); continue; }
     if (entry.role === 'user' && entry.text === '[image]') { box.insertAdjacentHTML('beforeend', `<div class="sent-image">${icon('image')}Image</div>`); continue; }
     let html = '';
     if (entry.role === 'user') {
@@ -1099,6 +1149,187 @@ $('#jump').addEventListener('click', () => {
 $('#screenBtn').addEventListener('click', () => { $('#screen').hidden = false; tick(); });
 $('#screenClose').addEventListener('click', () => { $('#screen').hidden = true; });
 
+// ---------- What Claude opened on the Mac: a card in the conversation for each
+// picture, page, PDF or local server, and a viewer to look at it here
+
+const viewUrls = new Map();   // "<tab>\n<target>" → Promise of a /v/ address
+function viewUrl(target) {
+  const key = `${chat?.id}\n${target}`;
+  if (!viewUrls.has(key)) {
+    const promise = api('/api/view', { id: chat?.id, target }).then((data) => data.url);
+    promise.catch(() => viewUrls.delete(key));
+    viewUrls.set(key, promise);
+  }
+  return viewUrls.get(key);
+}
+
+// Asked for once a card is close to the screen, not for every card in a long chat.
+const nearby = 'IntersectionObserver' in window ? new IntersectionObserver((seen) => {
+  for (const entry of seen) {
+    if (!entry.isIntersecting) continue;
+    nearby.unobserve(entry.target);
+    entry.target._load?.();
+  }
+  // Measured against the conversation's own scrolling, not the window's.
+}, { root: $('#messages'), rootMargin: '600px' }) : null;
+function whenNear(element, load) {
+  element._load = () => { element._load = null; load().catch(() => {}); };
+  if (nearby) nearby.observe(element); else element._load();
+}
+
+const OPENED = {
+  html: { icon: 'page', act: 'View' },
+  pdf: { icon: 'file', act: 'Open' },
+  file: { icon: 'file', act: 'Download' },
+  web: { icon: 'link', act: 'Open' },
+  localhost: { icon: 'globe', act: 'Take a picture' },
+};
+
+function addOpened(box, entry) {
+  const wrap = document.createElement('div');
+  wrap.className = 'opened';
+  for (const item of entry.items || []) wrap.appendChild(openedCard(item));
+  box.appendChild(wrap);
+}
+
+function quietLine(iconName, text) {
+  const line = document.createElement('div');
+  line.className = 'opened-item quiet';
+  line.innerHTML = `${icon(iconName)}<span class="name">${esc(text)}</span>`;
+  return line;
+}
+
+function openedCard(item) {
+  const viewable = serverCan('view');
+  switch (item.kind) {
+    case 'folder': return quietLine('folder', `Shown in Finder on the Mac: ${item.name}`);
+    case 'app': return quietLine('page', `Opened ${item.name.replace(/\.app$/, '')} on the Mac`);
+    case 'missing': return quietLine('file', `${item.name} · no longer on the Mac`);
+    case 'hidden': return quietLine('file', `Opened on the Mac: ${item.name}`);
+    case 'image': if (viewable) return pictureCard(item); break;
+    case 'web': {
+      const link = document.createElement('a');
+      link.className = 'opened-item';
+      link.href = item.target;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.innerHTML = `${icon('link')}<span class="name">${esc(item.target.replace(/^https?:\/\//, ''))}</span><span class="act">Open</span>`;
+      return link;
+    }
+    case 'localhost': if (serverCan('snapshot')) return localCard(item); break;
+    case 'html': case 'pdf': case 'file': if (viewable) return fileCard(item); break;
+  }
+  // An older app on the Mac, or nothing to show: at least say what happened.
+  return quietLine(item.kind === 'image' ? 'image' : 'file', `Opened on the Mac: ${item.name}`);
+}
+
+function pictureCard(item, url) {
+  const button = document.createElement('button');
+  button.className = 'opened-picture loading';
+  button.title = item.name;
+  button.innerHTML = `<img alt="${esc(item.name)}">`;
+  const img = button.firstElementChild;
+  img.onload = () => button.classList.remove('loading');
+  img.onerror = () => button.replaceWith(quietLine('image', `${item.name} · could not be loaded`));
+  const source = url ? Promise.resolve(url) : null;
+  // One just asked for loads now; one from the transcript when it comes near.
+  if (url) img.src = url;
+  else whenNear(button, async () => { img.src = await viewUrl(item.target); });
+  button.addEventListener('click', () => openViewer('image', item.name, source || viewUrl(item.target)));
+  return button;
+}
+
+function fileCard(item) {
+  const kind = OPENED[item.kind];
+  if (item.kind === 'html') {
+    const button = document.createElement('button');
+    button.className = 'opened-item';
+    button.innerHTML = `${icon(kind.icon)}<span class="name">${esc(item.name)}</span><span class="act">${kind.act}</span>`;
+    button.addEventListener('click', () => openViewer('page', item.name, viewUrl(item.target)));
+    return button;
+  }
+  // A PDF or a document opens in the phone's own viewer, in a new tab.
+  const link = document.createElement('a');
+  link.className = 'opened-item';
+  link.target = '_blank';
+  link.rel = 'noopener';
+  link.innerHTML = `${icon(kind.icon)}<span class="name">${esc(item.name)}</span><span class="act">${kind.act}</span>`;
+  whenNear(link, async () => { link.href = await viewUrl(item.target); });
+  link.addEventListener('click', async (event) => {
+    if (link.getAttribute('href')) return;
+    // Not fetched yet: open the tab now, while the tap still allows it.
+    event.preventDefault();
+    const tab = window.open('', '_blank');
+    try {
+      const url = await viewUrl(item.target);
+      link.href = url;
+      if (tab) tab.location = url; else toast('Tap it again to open it.');
+    } catch (error) { tab?.close(); if (error.status !== 401) toast(error.message); }
+  });
+  return link;
+}
+
+// A dev server on the Mac cannot be reached from here; a picture of it can.
+function localCard(item) {
+  const holder = document.createElement('div');
+  holder.className = 'opened';
+  holder.style.padding = '0';
+  holder.style.margin = '0';
+  holder.style.width = '100%';
+  const button = document.createElement('button');
+  button.className = 'opened-item';
+  button.innerHTML = `${icon('globe')}<span class="name">${esc(item.target.replace(/^https?:\/\//, ''))}</span><span class="act">Take a picture</span>`;
+  button.addEventListener('click', async () => {
+    const act = button.querySelector('.act');
+    button.disabled = true;
+    act.textContent = 'Loading…';
+    try {
+      // The width this screen shows things at, so the page lays out for it.
+      const width = isWide() ? 1280 : Math.round(Math.min(window.innerWidth, 600));
+      const { url } = await api('/api/snapshot', { id: chat.id, target: item.target, width });
+      holder.querySelector('.opened-picture')?.remove();
+      const picture = pictureCard({ name: item.target, target: item.target }, url);
+      holder.appendChild(picture);
+      picture.querySelector('img').addEventListener('load', () => picture.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), { once: true });
+      act.textContent = 'Again';
+    } catch (error) {
+      act.textContent = 'Take a picture';
+      if (error.status !== 401) toast(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+  holder.appendChild(button);
+  return holder;
+}
+
+async function openViewer(kind, name, urlPromise) {
+  const body = $('#viewerBody');
+  $('#viewerTitle').textContent = name;
+  $('#viewerOpen').removeAttribute('href');
+  body.className = 'viewer-body' + (kind === 'image' ? ' picture' : '');
+  body.innerHTML = '';
+  $('#viewer').hidden = false;
+  let url;
+  try { url = await urlPromise; } catch (error) {
+    closeViewer();
+    if (error.status !== 401) toast(error.message);
+    return;
+  }
+  if ($('#viewer').hidden) return;
+  $('#viewerOpen').href = url;
+  // A page runs sandboxed: its scripts work, but it is nobody here.
+  body.innerHTML = kind === 'image'
+    ? `<img src="${esc(url)}" alt="${esc(name)}">`
+    : `<iframe sandbox="allow-scripts allow-popups allow-forms allow-modals" src="${esc(url)}" title="${esc(name)}"></iframe>`;
+}
+function closeViewer() {
+  $('#viewer').hidden = true;
+  $('#viewerBody').innerHTML = '';
+}
+$('#viewerClose').addEventListener('click', closeViewer);
+document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && !$('#viewer').hidden) closeViewer(); });
+
 // ---------- Sending
 
 const input = $('#input');
@@ -1178,6 +1409,8 @@ const serverCan = (feature) => (state?.features || []).includes(feature);
 function compose() {
   const text = input.value;
   const pictures = serverCan('parts');
+  // What you pasted goes in as a paste; what you typed, typed.
+  const pastes = serverCan('paste');
   const parts = [];
   const addText = (piece) => {
     if (!piece) return;
@@ -1190,6 +1423,7 @@ function compose() {
     if (!item) continue;
     addText(text.slice(at, match.index));
     if (item.kind === 'image' && pictures) parts.push({ image: item.path });
+    else if (item.kind === 'text' && pastes) parts.push({ paste: item.text });
     else if (item.kind === 'text') addText(item.text);
     else addText(item.path);
     at = match.index + match[0].length;
@@ -1199,9 +1433,9 @@ function compose() {
   if (parts[0]?.text !== undefined) parts[0].text = parts[0].text.replace(/^\s+/, '');
   const end = parts[parts.length - 1];
   if (end?.text !== undefined) end.text = end.text.replace(/\s+$/, '');
-  const kept = parts.filter((part) => part.image || part.text);
+  const kept = parts.filter((part) => part.image || part.text || part.paste);
   if (!kept.length) return null;
-  if (!kept.some((part) => part.image)) return { text: kept.map((part) => part.text ?? '').join('') };
+  if (!kept.some((part) => part.image || part.paste)) return { text: kept.map((part) => part.text ?? '').join('') };
   return { parts: kept };
 }
 
