@@ -17,12 +17,15 @@
   --bg: #ffffff; --fg: #1d1d1f; --muted: #6e6e73; --line: #e3e3e8; --card: #f4f4f6; --raised: #ffffff;
   --accent: #d9592a; --green: #28a745; --orange: #f08c00; --blue: #0a84ff; --grey: #aeaeb2; --red: #e5484d;
   --code-bg: #f2f2f4; --bubble: #ececf0;
+  /* Reading text a shade softer than bold, so a bold lead-in stands out. */
+  --text: #2a2a2d; --strong: #000000;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #1e1e1e; --fg: #ececec; --muted: #9a9aa0; --line: #343437; --card: #262628; --raised: #2c2c2e;
     --code-bg: #141414; --bubble: #333336; --grey: #6c6c70;
+    --text: #d2d2d6; --strong: #ffffff;
   }
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -91,19 +94,31 @@ body.wide #home .chip { max-width: none; min-width: 0; flex: 0 1 auto; }
 .dot.pulse { animation: pulse 1.4s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .25; } }
 
-/* Conversation */
-#messages { padding: 12px 14px 18px; }
-.msg { margin: 10px 0; }
-.msg.user { display: flex; justify-content: flex-end; }
+/* Conversation, read the way the terminal reads: one column with a gutter
+   (● where Claude starts, › for you), a blank line between paragraphs, and
+   reading text a shade softer than bold. */
+#messages { padding: 12px 14px 18px; font-size: 17px; line-height: 1.6; color: var(--text); }
+.msg { margin: 0 0 1.1em; }
+.msg.user { margin: 1.8em -10px .25em; }
 .bubble {
-  background: var(--bubble); padding: 9px 13px; border-radius: 18px 18px 4px 18px; max-width: 86%;
-  white-space: pre-wrap; overflow-wrap: anywhere;
+  background: var(--bubble); padding: 9px 12px 9px 30px; border-radius: 10px; position: relative;
+  color: var(--strong); white-space: pre-wrap; overflow-wrap: anywhere;
 }
-.msg.assistant { overflow-wrap: anywhere; }
-.msg.assistant p { margin: 0 0 .6em; }
-.msg.assistant h4 { margin: .8em 0 .3em; font-size: 16px; }
-.msg.assistant ul, .msg.assistant ol { margin: 0 0 .6em; padding-left: 1.3em; }
-.msg.assistant li { margin: .15em 0; }
+.bubble::before { content: "›"; position: absolute; left: 12px; top: 9px; color: var(--muted); font-weight: 600; }
+.msg.assistant { overflow-wrap: anywhere; position: relative; padding-left: 20px; }
+.msg.assistant::before {
+  content: ""; position: absolute; left: 3px; top: calc(.8em - 3.5px);
+  width: 7px; height: 7px; border-radius: 50%; background: var(--fg);
+}
+.msg.assistant p, .msg.assistant ul, .msg.assistant ol, .msg.assistant pre { margin: 0 0 1em; }
+.msg.assistant > :last-child { margin-bottom: 0; }
+.msg.assistant strong { color: var(--strong); font-weight: 650; }
+.msg.assistant h4 { font-size: 1em; color: var(--strong); margin: 1.3em 0 .35em; }
+.msg.assistant ul { list-style: none; padding-left: 1.1em; }
+.msg.assistant ol { padding-left: 1.3em; }
+.msg.assistant ul > li { position: relative; }
+.msg.assistant ul > li::before { content: "–"; position: absolute; left: -1.1em; color: var(--muted); }
+.msg.assistant li { margin: .35em 0; }
 .msg.assistant a { color: var(--blue); }
 code { font-family: var(--mono); font-size: .88em; background: var(--code-bg); padding: .1em .35em; border-radius: 5px; }
 pre {
@@ -111,11 +126,10 @@ pre {
   padding: 10px 12px; border-radius: 10px; overflow-x: auto; margin: 0 0 .7em;
 }
 pre code { background: none; padding: 0; font-size: inherit; }
-.tools { margin: 8px 0; border-left: 2px solid var(--line); padding-left: 10px; }
-.tool { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.6; }
+.tool { font-family: var(--mono); font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.6; }
 .tool b { color: var(--fg); font-weight: 500; }
 .tool.error, .tool.error b { color: var(--red); }
-.note { text-align: center; font-size: 12.5px; color: var(--muted); margin: 12px 0; }
+.note { font-size: 12.5px; color: var(--muted); margin: 0 0 1.1em; padding-left: 20px; }
 .screen-inline { font-size: 11px; white-space: pre; }
 
 .question {
@@ -218,15 +232,17 @@ textarea:focus { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)
 .count { font-weight: 500; color: var(--muted); margin-left: 4px; }
 
 /* Conversation extras */
-details.tools { margin: 8px 0; border-left: 2px solid var(--line); padding-left: 10px; }
+/* A run of tools: one quiet line, its arrow in the gutter. */
+details.tools { margin: .2em 0 1.1em; padding-left: 20px; position: relative; }
 details.tools > summary {
-  list-style: none; cursor: pointer; font-size: 13px; color: var(--muted); padding: 2px 0; user-select: none;
+  list-style: none; cursor: pointer; font-size: 14px; color: var(--muted); padding: 2px 0; user-select: none;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 details.tools > summary::-webkit-details-marker { display: none; }
-details.tools > summary::before { content: "▸ "; }
-details.tools[open] > summary::before { content: "▾ "; }
+details.tools > summary::before { content: "▸"; position: absolute; left: 3px; }
+details.tools[open] > summary::before { content: "▾"; }
 details.tools > summary.error { color: var(--red); }
-.when { font-size: 11.5px; color: var(--muted); text-align: right; margin: 2px 4px 0 0; }
+.when { font-size: 11.5px; color: var(--muted); padding-left: 20px; margin: 0 0 1.2em; }
 #chat { position: relative; }
 .jump {
   position: absolute; right: 16px; bottom: 140px; width: 38px; height: 38px; border-radius: 50%;
