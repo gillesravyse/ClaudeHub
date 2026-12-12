@@ -241,7 +241,10 @@ details.tools > summary.error { color: var(--red); }
 }
 
 /* Wide screens (a laptop): the list on the left, the conversation beside it */
-body.wide { display: grid; grid-template-columns: minmax(300px, 380px) 1fr; }
+/* One row exactly as tall as the screen: without it the row grew to the
+   length of the list, and the conversation's composer sank out of sight. */
+body.wide { display: grid; grid-template-columns: minmax(300px, 380px) 1fr; grid-template-rows: minmax(0, 1fr); }
+body.wide section { min-height: 0; }
 body.wide #pair, body.wide #login { grid-column: 1 / -1; }
 body.wide #home { border-right: 1px solid var(--line); grid-column: 1; grid-row: 1; }
 body.wide #chat, body.wide #placeholder { grid-column: 2; grid-row: 1; min-width: 0; }
