@@ -100,7 +100,7 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; white-space: nowrap; overflow
 .meta .warn { color: var(--red); }
 .chev { color: var(--grey); display: grid; transition: transform .15s; }
 .chev .i { width: 16px; height: 16px; }
-.open > .chev { transform: rotate(90deg); }
+.open > .chev, #homeList .row.open > .chev { transform: rotate(90deg); }
 .sessions .row { padding-left: 28px; min-height: 44px; }
 /* Deleting a chat: a bin that shows on hover with a mouse, a red Delete a
    swipe to the left uncovers on a phone. */
@@ -705,6 +705,9 @@ let state = null;
 let projects = null;
 let projectsAt = 0;
 const expanded = new Set(JSON.parse(localStorage.getItem('claudehub-expanded') || '[]'));
+// The project folded open because the chat just opened is in it, as the Mac's
+// sidebar reveals the selection: path null = not known yet, '' = none.
+let reveal = null;     // { tab, path, scroll }
 let chat = null;       // { id, next, first }
 let timer = null;
 
@@ -823,25 +826,44 @@ function renderSessions() {
   return html || `<div class="empty">${query ? 'No session matches.' : 'No sessions yet. Start one with +.'}</div>`;
 }
 
+// An open tab belongs to a project by name; a new session, not in the
+// sidebar yet, only knows its folder ("app" for "fytolog/app").
+const inProject = (item, project) => item.project === project.name
+  || (!item.session && project.name.endsWith('/' + item.project));
+
 function renderProjects() {
-  const open = new Map((state.sessions || []).filter((i) => i.tab && i.session).map((i) => [i.session, i]));
+  const live = (state.sessions || []).filter((i) => i.tab);
+  const open = new Map(live.filter((i) => i.session).map((i) => [i.session, i]));
+  const current = chat && live.find((i) => i.tab === chat.id);
+  if (projects && current && reveal?.tab === current.tab && reveal.path == null) {
+    reveal.path = (projects || []).find((p) => inProject(current, p))?.path || '';
+  }
+  const revealed = chat && reveal?.tab === chat.id ? reveal.path : '';
   let html = '';
   for (const project of projects || []) {
-    const sessions = project.sessions.filter((session) => matchesQuery(project.name, session.title));
-    if (!sessions.length && !matchesQuery(project.name)) continue;
-    const unfold = expanded.has(project.path) || (query && sessions.length);
+    const listed = new Set(project.sessions.map((s) => s.id));
+    // Each project lists its last few; an open tab past those (a new session
+    // before its first answer, an older one opened again) is shown too.
+    const rows = project.sessions
+      .map((s) => ({ id: s.id, title: s.title, last: s.last, cursor: s.cursor, live: open.get(s.id) }))
+      .concat(live.filter((i) => inProject(i, project) && !(i.session && listed.has(i.session)))
+        .map((i) => ({ id: i.session, title: i.title || 'New session', last: i.last, cursor: i.cursor, live: i })))
+      .filter((row) => matchesQuery(project.name, row.title))
+      .sort((a, b) => (b.last || 0) - (a.last || 0));
+    if (!rows.length && !matchesQuery(project.name)) continue;
+    const unfold = expanded.has(project.path) || revealed === project.path || (query && rows.length);
     html += `<button class="row${unfold ? ' open' : ''}" data-project="${esc(project.path)}">
       <div class="grow"><div class="title">${esc(project.name)}</div>
       <div class="meta"><span class="time">${esc(ago(project.last))}</span></div></div><span class="chev">${icon('chevron')}</span></button>`;
     if (!unfold) continue;
     html += `<div class="sessions"><button class="row new" data-new="${esc(project.path)}">+ New session</button>`;
-    for (const session of sessions) {
-      const live = open.get(session.id);
-      const target = live ? `data-tab="${esc(live.tab)}"` : `data-session="${esc(session.id)}"`;
-      html += `<button class="row${swipeClass(live ? live.tab : session.id)}" ${target}${sidAttr(session.id)}
-        data-activity="${esc(live ? live.activity : 'closed')}">${live ? dot(live.activity) : '<span class="dot closed"></span>'}
-        <div class="grow"><div class="title">${esc(session.title)}</div>
-        <div class="meta"><span class="time">${esc(ago(session.last))}</span>${session.cursor ? ' · Cursor' : ''}</div></div>${deleteBits()}</button>`;
+    for (const { id, title, last, cursor, live: tab } of rows) {
+      const target = tab ? `data-tab="${esc(tab.tab)}"` : `data-session="${esc(id)}"`;
+      const selected = tab && chat && tab.tab === chat.id ? ' selected' : '';
+      html += `<button class="row${selected}${swipeClass(tab ? tab.tab : id)}" ${target}${sidAttr(id)}
+        data-activity="${esc(tab ? tab.activity : 'closed')}">${tab ? dot(tab.activity) : '<span class="dot closed"></span>'}
+        <div class="grow"><div class="title">${esc(title)}</div>
+        <div class="meta"><span class="time">${esc(ago(last))}</span>${cursor ? ' · Cursor' : ''}</div></div>${deleteBits()}</button>`;
     }
     html += '</div>';
   }
@@ -857,6 +879,10 @@ function renderHome() {
   const scroll = list.scrollTop;
   list.innerHTML = mode === 'projects' ? renderProjects() : renderSessions();
   list.scrollTop = scroll;
+  // Once per opened chat, its row is brought into sight (a new session's
+  // row only shows up a poll later).
+  const selected = isWide() && reveal?.scroll && chat?.id === reveal.tab && list.querySelector('.row.selected');
+  if (selected) { selected.scrollIntoView({ block: 'nearest' }); reveal.scroll = false; }
   if (!$('#sheet').hidden) renderAccounts();
 }
 
@@ -914,7 +940,10 @@ $('#homeList').addEventListener('click', async (event) => {
   if (row.dataset.tab) return openChat(row.dataset.tab);
   if (row.dataset.project) {
     const path = row.dataset.project;
-    if (expanded.has(path)) expanded.delete(path); else expanded.add(path);
+    const shown = row.classList.contains('open');
+    // Folded by hand, a revealed project stays folded.
+    if (reveal?.path === path) reveal.path = '';
+    if (shown) expanded.delete(path); else expanded.add(path);
     localStorage.setItem('claudehub-expanded', JSON.stringify([...expanded]));
     return renderHome();
   }
@@ -1225,6 +1254,7 @@ function openChat(id) {
   autosize();
   // A reload in this browser tab comes back to this conversation.
   sessionStorage.setItem('claudehub-open', id);
+  reveal = { tab: id, path: null, scroll: true };
   if (isWide()) renderHome();
   tick();
 }
