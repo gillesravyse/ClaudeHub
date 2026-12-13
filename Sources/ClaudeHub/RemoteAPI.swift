@@ -100,7 +100,7 @@ enum RemoteAPI {
                 // What this build of the server takes. The page is read from
                 // disk on every request, so a newer page can meet an app that
                 // has not been restarted yet, and it asks before it uses these.
-                "features": ["parts", "restart", "paste", "view", "snapshot", "suggest", "delete", "sudo", "sendNow",
+                "features": ["parts", "restart", "paste", "view", "snapshot", "suggest", "delete", "sudo", "sendNow", "keys",
                              "clearDraft"]
                     + (Dictation.isAvailable ? ["voice"] : [])]
     }
@@ -483,6 +483,24 @@ enum RemoteAPI {
             return .error("This session is no longer open on the Mac.", status: 410)
         }
         if body["key"] as? String == "clear-draft" { return clearDraft(tab.id) }
+        // A few keys in one go, a beat apart: moving through a menu and
+        // picking, without a round trip per key.
+        if let names = body["keys"] as? [String] {
+            let sequences = names.compactMap { keys[$0] }
+            guard !sequences.isEmpty, sequences.count == names.count, names.count <= 30,
+                  !names.contains("send-now") else {
+                return .error("Unknown key.", status: 400)
+            }
+            guard TerminalManager.shared.isRunning(tab.id) else {
+                return .error("This session is not running.", status: 409)
+            }
+            for (index, sequence) in sequences.enumerated() {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08 * Double(index)) {
+                    TerminalManager.shared.press(sequence, in: tab.id)
+                }
+            }
+            return .json(["ok": true])
+        }
         guard let name = body["key"] as? String, let sequence = keys[name] else {
             return .error("Unknown key.", status: 400)
         }

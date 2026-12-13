@@ -28,6 +28,8 @@ final class TerminalManager: NSObject, ObservableObject {
     /// the signed-in one). A tab keeps the account it started on, so this is
     /// the only honest answer to "what am I burning limits on in this tab".
     private var launchedProfile: [String: String] = [:]
+    /// The accounts, for the one saved account that is the signed-in one.
+    weak var accounts: AccountStore?
     /// Tabs that wanted a saved account but had to start on the signed-in one
     /// because its token could not be read. Silent fallback is what makes
     /// account switching look broken, so it is remembered and shown.
@@ -459,7 +461,10 @@ final class TerminalManager: NSObject, ObservableObject {
         } else if !tab.pinnedToSignedIn,
            let profile = tab.profile ?? TokenStore.activeProfile,
            let token = TokenStore.cachedToken(for: profile) {
-            env["CLAUDE_CODE_OAUTH_TOKEN"] = token
+            // The saved account that is the signed-in one runs on the sign-in
+            // itself: the same account, and Claude in Chrome, which wants a
+            // claude.ai sign-in and refuses a token, works there.
+            if profile != accounts?.signedInTwin { env["CLAUDE_CODE_OAUTH_TOKEN"] = token }
             launchedProfile[tab.id] = profile
         } else if !tab.pinnedToSignedIn,
                   let wanted = tab.profile ?? TokenStore.activeProfile {

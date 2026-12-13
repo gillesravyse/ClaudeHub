@@ -189,6 +189,7 @@ pre code { background: none; padding: 0; font-size: inherit; }
 .option.cancel { color: var(--muted); }
 .option.current { border-color: color-mix(in srgb, var(--blue) 55%, var(--line)); }
 .qkeys { display: flex; gap: 6px; }
+.question.picking .options { opacity: .55; pointer-events: none; transition: opacity .15s; }
 .qkeys .option { flex: 1; text-align: center; padding: 8px 6px; font-size: 14px; color: var(--muted); }
 /* Text in the prompt on the Mac that was not sent */
 .mac-draft {
@@ -1739,31 +1740,44 @@ function menuOnScreen(lines) {
   return null;
 }
 
-// A choice in such a menu: the cursor moves there, a key at a time with a
-// beat between (keys that arrive together can count as one), then Return.
+// A choice in such a menu: the cursor moves there and Return picks it. The
+// Mac presses the keys a beat apart (keys that arrive together can count as
+// one), all from one request; an app not restarted yet takes them one by one.
+// The choice shows at once, and the menu waits until the Mac has answered.
 let picking = false;
-async function pickInMenu(move) {
+async function pickInMenu(choice) {
   if (!chat || picking) return;
   picking = true;
+  const move = Number(choice.dataset.move);
   const id = chat.id;
-  const pause = () => new Promise((resolve) => { setTimeout(resolve, 120); });
+  const question = $('#question');
+  const keys = [...Array(Math.abs(move)).fill(move < 0 ? 'up' : 'down'), 'enter'];
+  for (const row of question.querySelectorAll('[data-move]')) row.classList.toggle('current', row === choice);
+  question.classList.add('picking');
   try {
-    for (let i = 0; i < Math.abs(move); i += 1) {
-      await api('/api/key', { id, key: move < 0 ? 'up' : 'down' });
-      await pause();
+    if (serverCan('keys')) {
+      await api('/api/key', { id, keys });
+    } else {
+      for (const key of keys) {
+        await api('/api/key', { id, key });
+        await new Promise((resolve) => { setTimeout(resolve, 120); });
+      }
     }
-    await api('/api/key', { id, key: 'enter' });
   } catch (error) {
     if (error.status !== 401) toast(error.message);
   } finally {
     picking = false;
-    setTimeout(tick, 250);
+    question.classList.remove('picking');
+    // Drawn again from the next look at the Mac, even if nothing changed.
+    question.dataset.html = '';
+    if (fineKeyboard) typingTarget().focus({ preventScroll: true });
+    setTimeout(tick, 300);
   }
 }
 
 $('#question').addEventListener('click', (event) => {
   const choice = event.target.closest('[data-move]');
-  if (choice) return pickInMenu(Number(choice.dataset.move));
+  if (choice) return pickInMenu(choice);
   const button = event.target.closest('[data-key]');
   if (button) press(button.dataset.key);
 });
