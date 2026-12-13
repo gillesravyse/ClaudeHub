@@ -1590,7 +1590,7 @@ function appendEntries(box, entries) {
         + (entry.ts ? `<div class="when">${esc(clock(entry.ts))}</div>` : '');
     }
     else if (entry.role === 'assistant') html = `<div class="msg assistant"${ts}>${markdown(entry.text)}</div>`;
-    else html = `<div class="note"${ts}>${esc(entry.text)}</div>`;
+    else html = `<div class="note${entry.midTurn ? ' mid-turn' : ''}"${ts}>${esc(entry.text)}</div>`;
     box.insertAdjacentHTML('beforeend', html);
     if (entry.role === 'assistant' && entry.links?.length) linkPaths(box.lastElementChild, entry.links);
   }
@@ -1889,9 +1889,12 @@ function addAgent(box, entry) {
   // list under the status line says it once.
   if (entry.event === 'update' && /waiting on its own background work/.test(entry.text || '')) return;
   const ts = entry.ts ? ` data-ts="${esc(entry.ts)}"` : '';
+  // Claude was woken by it: for folding, the answer before this one stays.
+  // Not when it came in while Claude was at work, nor for what Claude sent.
+  const wake = entry.event !== 'sent' && !entry.midTurn ? `<span class="wake" hidden${ts}></span>` : '';
   // From another session, not from one of this chat's agents.
   if (entry.event === 'message' && !entry.name) {
-    box.insertAdjacentHTML('beforeend', `<details class="agent-report"${ts}><summary>${icon('agent')}<span>Message from <b>another session</b></span>`
+    box.insertAdjacentHTML('beforeend', `${wake}<details class="agent-report"${ts}><summary>${icon('agent')}<span>Message from <b>another session</b></span>`
       + `<span class="preview">${esc(firstLine(entry.text))}</span></summary>`
       + `<div class="agent-body msg assistant">${markdown(entry.text || '')}</div></details>`);
     return;
@@ -1903,8 +1906,7 @@ function addAgent(box, entry) {
     return;
   }
   const name = entry.name || (entry.text || '').match(/^Agent "(.+?)"/)?.[1] || 'Agent';
-  // Claude was woken by it: for folding, the answer before this one stays.
-  if (entry.event !== 'sent') box.insertAdjacentHTML('beforeend', `<span class="wake" hidden${ts}></span>`);
+  if (wake) box.insertAdjacentHTML('beforeend', wake);
   const card = agentCard(box, name, entry.ts);
   const log = (html) => card.querySelector('.agent-log').insertAdjacentHTML('beforeend', `<div>${html}</div>`);
   const took = entry.duration ? ` · ${duration(entry.duration)}` : '';
@@ -1993,7 +1995,8 @@ function foldTurn(turn) {
   const replies = [];
   let last = null;
   for (const el of all) {
-    if (el.matches('.wake, .note')) { if (last) kept.add(last); last = null; continue; }
+    // A note that came in while Claude was at work did not wake it.
+    if (el.matches('.wake, .note:not(.mid-turn)')) { if (last) kept.add(last); last = null; continue; }
     if (el.matches('.msg.assistant')) { last = el; replies.push(el); }
   }
   if (last) kept.add(last);

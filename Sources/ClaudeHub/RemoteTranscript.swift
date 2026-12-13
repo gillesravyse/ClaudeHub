@@ -158,11 +158,13 @@ enum RemoteTranscript {
         guard (object["isMeta"] as? Bool) != true || peer != nil else { return [] }
         let time = object["timestamp"] as? String
         var entries: [[String: Any]] = []
+        let midTurn = object["midTurn"] as? Bool == true
         func add(_ role: String, _ text: String, _ extra: [String: Any] = [:]) {
             var entry = extra
             entry["role"] = role
             entry["text"] = text
             if let time { entry["ts"] = time }
+            if midTurn { entry["midTurn"] = true }
             entries.append(entry)
         }
         // Claude Code's summary of what came before, after a compaction: one
@@ -310,6 +312,9 @@ enum RemoteTranscript {
         line["origin"] = attachment["origin"]
         line["timestamp"] = object["timestamp"] ?? attachment["timestamp"]
         line["cwd"] = object["cwd"]
+        // Read while Claude was at work: it did not wake Claude, which the
+        // page needs to know to fold a turn.
+        line["midTurn"] = true
         return line
     }
 
