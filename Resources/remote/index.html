@@ -1405,8 +1405,8 @@ async function pollChat() {
 
 // What was just sent shows at once, faded, until the transcript has it: that
 // is only once Claude Code has read it, a moment later, or after the step
-// Claude is on when it was busy. Each message that arrives takes the oldest
-// one away. A queued one can go at once, as Claude Code's send-now key does.
+// Claude is on when it was busy. A queued one can go at once, as Claude
+// Code's send-now key does.
 function showPending(message, now = false) {
   const box = $('#messages');
   const parts = message.parts || [{ text: message.text }];
@@ -1418,15 +1418,56 @@ function showPending(message, now = false) {
     + (text ? `<div class="msg user"><div class="bubble">${esc(text)}</div></div>` : '')
     + Array.from({ length: images }, () => `<div class="sent-image">${icon('image')}Image</div>`).join('')
     + `<div class="when">${queued ? `Queued, Claude reads it after its current step${sendNow}` : 'Sending…'}</div></div>`);
+  const pending = box.lastElementChild;
+  // What the transcript will say: a paste comes in whole.
+  pending.dataset.words = pendingWords(parts.map((part) => part.text ?? part.paste ?? '').join(''));
+  pending.dataset.at = String(Date.now());
+  // Only typed text: it comes back as it went.
+  if (!message.parts) pending.dataset.plain = '1';
   box.scrollTop = box.scrollHeight;
-  return box.lastElementChild;
+  return pending;
 }
+// The words of a message, to know it again in the transcript: the stand-ins
+// for pictures and pastes left out, and every space, as typing a message on
+// the Mac can change those ("! ls" for "!ls").
+const pendingWords = (text) => sameWords(text).replace(/\s+/g, '');
+// Nearly the same words: a little trimmed or cut, not another message.
+const nearly = (a, b) => !!a && !!b && (a.includes(b) || b.includes(a))
+  && Math.min(a.length, b.length) >= 0.8 * Math.max(a.length, b.length);
+// A message that arrives takes away the faded one with its own words, the
+// oldest if you sent the same twice. Taking the oldest whatever it said let a
+// message typed on the Mac, or one sent twice, take away another, which then
+// said "Sending…" for good. One that arrives changed takes the oldest one
+// with pictures or pastes (a picture can go as its path), or one with nearly
+// its words.
 function settlePending(entries) {
   const box = $('#messages');
-  const arrived = entries.filter((entry) => entry.role === 'user' && entry.text !== '[image]' && !compacted(entry)).length;
-  for (let i = 0; i < arrived; i += 1) box.querySelector('.pending')?.remove();
+  let waiting = [...box.querySelectorAll('.pending')];
+  // Not something said before it went: the Mac's clock and this one's can
+  // be a little apart.
+  const after = (entry, pending) => !entry.ts || Date.parse(entry.ts) >= Number(pending.dataset.at || 0) - 120000;
+  const settle = (pending) => {
+    pending.remove();
+    waiting = waiting.filter((item) => item !== pending);
+  };
+  const unknown = [];
+  for (const entry of entries) {
+    if (!waiting.length) break;
+    // A command you sent comes back as a note ("/model opus").
+    if (compacted(entry) || !(entry.role === 'user' ? entry.text !== '[image]' : entry.role === 'note')) continue;
+    const words = pendingWords(entry.text);
+    const own = waiting.find((pending) => pending.dataset.words === words && after(entry, pending));
+    if (own) settle(own);
+    else if (entry.role === 'user') unknown.push(entry);
+  }
+  for (const entry of unknown) {
+    const words = pendingWords(entry.text);
+    const oldest = waiting.find((pending) => after(entry, pending)
+      && (pending.dataset.plain !== '1' || nearly(pending.dataset.words, words)));
+    if (oldest) settle(oldest);
+  }
   // Still on its way: kept under whatever came in meanwhile.
-  for (const waiting of box.querySelectorAll('.pending')) box.appendChild(waiting);
+  for (const pending of box.querySelectorAll('.pending')) box.appendChild(pending);
 }
 
 // "14:05", or "14:05 · 11 Dec" for another day.

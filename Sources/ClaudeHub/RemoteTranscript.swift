@@ -136,15 +136,18 @@ enum RemoteTranscript {
 
     private static let userMark = Data(#""type":"user""#.utf8)
     private static let assistantMark = Data(#""type":"assistant""#.utf8)
+    private static let midTurnMark = Data(#""type":"queued_command""#.utf8)
 
     /// `session` is given when the page is reading along: what the
     /// conversation opens is then noted as something it may show.
     private static func parse(_ line: Data, session: String? = nil, agents: URL? = nil) -> [[String: Any]] {
         // Most of a transcript is tool output and bookkeeping; looking for the
-        // two kinds that matter is far cheaper than parsing every line.
-        guard line.range(of: userMark) != nil || line.range(of: assistantMark) != nil else { return [] }
-        guard let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
-              let type = object["type"] as? String,
+        // kinds that matter is far cheaper than parsing every line.
+        guard line.range(of: userMark) != nil || line.range(of: assistantMark) != nil
+                || line.range(of: midTurnMark) != nil else { return [] }
+        guard let parsed = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { return [] }
+        let object = readBetweenSteps(parsed) ?? parsed
+        guard let type = object["type"] as? String,
               type == "user" || type == "assistant",
               (object["isSidechain"] as? Bool) != true,
               let message = object["message"] as? [String: Any] else { return [] }
@@ -278,6 +281,29 @@ enum RemoteTranscript {
             }
         }
         return entries
+    }
+
+    /// What you send while Claude is busy, and what a background task or an
+    /// agent reports meanwhile, is mostly read between two of its steps.
+    /// Claude Code then writes it down as an attachment to that step, not as
+    /// a message of its own: read as one, or it never shows here, and what
+    /// you sent stays "Sending…" though Claude has read it.
+    private static func readBetweenSteps(_ object: [String: Any]) -> [String: Any]? {
+        guard object["type"] as? String == "attachment",
+              let attachment = object["attachment"] as? [String: Any],
+              attachment["type"] as? String == "queued_command",
+              var content = attachment["prompt"] else { return nil }
+        // A shell command (`!` in the prompt), as a user line has it.
+        if attachment["commandMode"] as? String == "bash", let command = content as? String {
+            content = "<bash-input>\(command)</bash-input>"
+        }
+        var line: [String: Any] = ["type": "user", "message": ["role": "user", "content": content]]
+        line["isSidechain"] = object["isSidechain"]
+        line["isMeta"] = attachment["isMeta"]
+        line["origin"] = attachment["origin"]
+        line["timestamp"] = object["timestamp"] ?? attachment["timestamp"]
+        line["cwd"] = object["cwd"]
+        return line
     }
 
     /// What a user line says, with the wrappers Claude Code puts around
