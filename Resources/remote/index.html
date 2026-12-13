@@ -348,6 +348,37 @@ details.tools > summary::before, details.compacted > summary::before {
   transition: transform .15s;
 }
 details.tools[open] > summary::before, details.compacted[open] > summary::before { transform: rotate(90deg); }
+/* Agents: a line when one starts, reports or is sent something, its report
+   folded away, and the ones at work under the status line. */
+.agent-line { position: relative; margin: 0 0 1.1em; padding-left: 20px; font-size: 14px; color: var(--muted); }
+.agent-line .i { position: absolute; left: 0; top: .2em; width: 15px; height: 15px; color: var(--blue); }
+.agent-line b { color: var(--fg); font-weight: 600; }
+.agent-line.finished .i { color: var(--green); }
+.agent-line.failed, .agent-line.failed .i { color: var(--red); }
+.agent-line.stopped .i { color: var(--grey); }
+details.agent-report { position: relative; margin: 0 0 1.1em; padding-left: 20px; }
+details.agent-report > summary { list-style: none; cursor: pointer; font-size: 14px; color: var(--muted); display: flex; gap: 6px; min-width: 0; }
+details.agent-report > summary::-webkit-details-marker { display: none; }
+details.agent-report > summary .i { position: absolute; left: 0; top: .2em; width: 15px; height: 15px; color: var(--green); }
+details.agent-report > summary b { color: var(--fg); font-weight: 600; }
+details.agent-report > summary > span:first-of-type { flex: none; }
+details.agent-report > summary .preview { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+details.agent-report[open] > summary .preview { display: none; }
+.agent-body { margin: .6em 0 0; padding: 4px 0 4px 12px; border-left: 2px solid var(--line); }
+.agent-body.msg.assistant { padding-left: 12px; }
+.agent-body.msg.assistant::before { display: none; }
+.agent-body > :last-child { margin-bottom: 0; }
+.agents { padding: 0 24px 6px; flex: none; display: flex; flex-direction: column; gap: 3px; font-size: 13px; color: var(--muted); }
+.agent-now { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.agent-now b { color: var(--fg); font-weight: 600; white-space: nowrap; flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
+.agent-now .doing { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agent-now .since { flex: none; margin-left: auto; }
+/* A phone: what it does on a line of its own, under its name. */
+@media (max-width: 600px) {
+  .agent-now { flex-wrap: wrap; row-gap: 0; }
+  .agent-now b { max-width: 60%; }
+  .agent-now .doing { order: 3; flex-basis: 100%; padding-left: 16px; }
+}
 /* After a compaction: the summary Claude Code made, folded away. */
 .compacted-text { white-space: pre-wrap; font-size: 13.5px; line-height: 1.5; color: var(--muted); margin: .5em 0 0; max-height: 50vh; overflow: auto; }
 details.tools > summary.error { color: var(--red); }
@@ -388,7 +419,7 @@ details.tools > summary.error { color: var(--red); }
 
 @media (min-width: 760px) {
   #messages, .question, .keys, .composer { padding-left: max(14px, calc((100% - var(--col)) / 2)); padding-right: max(14px, calc((100% - var(--col)) / 2)); }
-  .status { padding-left: calc(max(14px, (100% - var(--col)) / 2) + 14px); padding-right: max(14px, calc((100% - var(--col)) / 2)); }
+  .status, .agents { padding-left: calc(max(14px, (100% - var(--col)) / 2) + 14px); padding-right: max(14px, calc((100% - var(--col)) / 2)); }
   .question, .slash, .mac-draft { margin-left: max(10px, calc((100% - var(--col)) / 2)); margin-right: max(10px, calc((100% - var(--col)) / 2)); padding: 12px; }
   .slash { padding: 0; }
 }
@@ -523,6 +554,7 @@ body.wide .sheet .plain { display: none; }
   <div class="sudo" id="sudo" hidden></div>
   <div class="question" id="question" hidden></div>
   <div class="status" id="status"></div>
+  <div class="agents" id="agents" hidden></div>
   <div class="mac-draft" id="macDraft" hidden></div>
   <div class="keys" id="keys" hidden>
     <button data-key="esc">Esc</button>
@@ -595,6 +627,7 @@ const $ = (selector, root = document) => root.querySelector(selector);
 
 // One family of line icons, one stroke weight.
 const ICONS = {
+  agent: '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>',
   bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
   compose: '<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.4 2.6a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4Z"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
@@ -1408,6 +1441,7 @@ function appendEntries(box, entries) {
   for (const entry of entries) {
     if (entry.role === 'tool') { addTool(box, entry); continue; }
     if (entry.role === 'opened') { addOpened(box, entry); continue; }
+    if (entry.role === 'agent') { addAgent(box, entry); continue; }
     const ts = entry.ts ? ` data-ts="${esc(entry.ts)}"` : '';
     if (compacted(entry)) {
       box.insertAdjacentHTML('beforeend', `<details class="compacted"${ts}><summary>Conversation compacted</summary>`
@@ -1448,6 +1482,7 @@ function renderChrome(data) {
   // way as a suggestion, but it is not one.
   chat.suggestion = /^Press up to edit queued/i.test(data.suggestion || '') ? '' : (data.suggestion || '');
   renderSuggestion();
+  renderAgents(data.agents);
   // An app not restarted yet sends no draft: then only a refused message
   // shows it, and it stays until this chat sends or another one opens.
   if (serverCan('clearDraft') || $('#macDraft').dataset.chat !== chat.id) renderMacDraft(data.draft || '');
@@ -1668,6 +1703,60 @@ const OPENED = {
   web: { icon: 'link', act: 'Open' },
   localhost: { icon: 'globe', act: 'Take a picture' },
 };
+
+// Agents, as the terminal shows them: one starts, reports back, is sent
+// something. A report is folded away under its first line.
+function duration(seconds) {
+  const s = Math.round(seconds);
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
+  return `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`;
+}
+function addAgent(box, entry) {
+  const ts = entry.ts ? ` data-ts="${esc(entry.ts)}"` : '';
+  const name = (text) => `<b>“${esc(text || 'Agent')}”</b>`;
+  if (entry.event === 'report' || entry.event === 'message') {
+    const title = entry.event === 'report' ? `Report from ${name(entry.name)}`
+      : `Message from ${entry.name ? name(entry.name) : '<b>another session</b>'}`;
+    const first = (entry.text || '').split('\n').find((line) => line.trim()) || '';
+    box.insertAdjacentHTML('beforeend', `<details class="agent-report"${ts}><summary>${icon('agent')}<span>${title}</span>`
+      + `<span class="preview">${esc(first.replace(/[*`#]/g, ''))}</span></summary>`
+      + `<div class="agent-body msg assistant">${markdown(entry.text || '')}</div></details>`);
+    return;
+  }
+  let html;
+  if (entry.event === 'started') {
+    html = `Agent ${name(entry.text)} started` + (entry.kind ? ` · ${esc(entry.kind)}` : '')
+      + (entry.background ? ', in the background' : '');
+  } else if (entry.event === 'sent') {
+    html = `To ${name(entry.name)}: ${esc(entry.text)}`;
+  } else {
+    // The terminal's own words: Agent "Audit" finished.
+    html = esc(entry.text).replace(/^Agent &quot;(.+?)&quot;/, (match, agent) => `Agent <b>“${agent}”</b>`);
+    if (entry.duration) html += ` · ${duration(entry.duration)}`;
+  }
+  box.insertAdjacentHTML('beforeend', `<div class="agent-line ${esc(entry.event || '')}"${ts}>${icon('agent')}<span>${html}</span></div>`);
+}
+
+// The agents at work for this chat, under the status line: what each is
+// doing now, as the list under the prompt on the Mac shows it.
+function renderAgents(list) {
+  const box = $('#agents');
+  const now = Date.now() / 1000;
+  const rows = (list || []).slice(0, 5).map((agent) => {
+    const waiting = /waiting on its own background work/.test(agent.doing || '');
+    const quiet = now - (agent.lastAt || now);
+    const when = waiting ? '' : quiet > 600 ? `quiet ${Math.floor(quiet / 60)} min`
+      : agent.since ? workingFor(agent.since) : '';
+    return `<div class="agent-now"><span class="dot${waiting ? '' : ' pulse'}" style="--c:${waiting ? 'var(--grey)' : 'var(--orange)'}"></span>`
+      + `<b>${esc(agent.name)}</b><span class="doing">${esc(agent.doing || agent.kind || '')}</span>`
+      + `<span class="since">${esc(when)}</span></div>`;
+  });
+  if ((list || []).length > 5) rows.push(`<div class="agent-now">+${list.length - 5} more</div>`);
+  const html = rows.join('');
+  if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
+  box.hidden = !html;
+}
 
 // A page, picture or PDF that Claude names in its answer: the path itself is
 // the link, and opens the way a card for something it opened does.

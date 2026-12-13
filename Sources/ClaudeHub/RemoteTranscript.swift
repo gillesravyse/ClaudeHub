@@ -38,15 +38,18 @@ enum RemoteTranscript {
         defer { try? handle.close() }
         let size = Int((try? handle.seekToEnd()) ?? 0)
         let session = url.deletingPathExtension().lastPathComponent
+        // Where the session's agents are, to name them in what it says.
+        let agents = agentsFolder(of: url)
         if requested >= 0, requested <= size {
-            return onward(handle, from: requested, size: size, session: session)
+            return onward(handle, from: requested, size: size, session: session, agents: agents)
         }
-        return lastStretch(handle, size: size, tail: tail, reset: requested > size, session: session)
+        return lastStretch(handle, size: size, tail: tail, reset: requested > size, session: session, agents: agents)
     }
 
     /// What was written after `start`, in whole lines: the last one may still
     /// be being written.
-    private static func onward(_ handle: FileHandle, from start: Int, size: Int, session: String) -> Chunk {
+    private static func onward(_ handle: FileHandle, from start: Int, size: Int, session: String,
+                               agents: URL?) -> Chunk {
         guard size > start else { return Chunk(entries: [], next: start, reset: false) }
         var end = min(size, start + maxChunk)
         var data = bytes(handle, start, end)
@@ -62,14 +65,14 @@ enum RemoteTranscript {
             return Chunk(entries: [], next: end - start >= maxLine ? end : start, reset: false)
         }
         let consumed = lastNewline - data.startIndex + 1
-        return Chunk(entries: entries(in: data.prefix(consumed), session: session),
+        return Chunk(entries: entries(in: data.prefix(consumed), session: session, agents: agents),
                      next: start + consumed, reset: false)
     }
 
     /// The end of the conversation: `tail` bytes, and further back, a
     /// stretch at a time, until it holds enough messages.
     private static func lastStretch(_ handle: FileHandle, size: Int, tail: Int, reset: Bool,
-                                    session: String) -> Chunk {
+                                    session: String, agents: URL?) -> Chunk {
         var found: [[String: Any]] = []
         var next: Int?          // after the last whole line
         var readFrom = size     // where the lines read so far begin
@@ -90,7 +93,7 @@ enum RemoteTranscript {
             // A stretch starts mid-line: that line is read whole next round.
             let skip = start > 0 ? (data.firstIndex(of: 0x0A).map { $0 + 1 } ?? data.count) : 0
             if skip < data.count {
-                found = entries(in: data.subdata(in: skip..<data.count), session: session) + found
+                found = entries(in: data.subdata(in: skip..<data.count), session: session, agents: agents) + found
                 readFrom = start + skip
             }
             let said = found.lazy.filter { ["user", "assistant"].contains($0["role"] as? String ?? "") }.count
@@ -107,10 +110,10 @@ enum RemoteTranscript {
         return (try? handle.read(upToCount: end - start)) ?? Data()
     }
 
-    private static func entries(in body: Data, session: String) -> [[String: Any]] {
+    private static func entries(in body: Data, session: String, agents: URL?) -> [[String: Any]] {
         var entries: [[String: Any]] = []
         for line in body.split(separator: 0x0A) {
-            entries += parse(Data(line), session: session)
+            entries += parse(Data(line), session: session, agents: agents)
         }
         return entries
     }
@@ -136,7 +139,7 @@ enum RemoteTranscript {
 
     /// `session` is given when the page is reading along: what the
     /// conversation opens is then noted as something it may show.
-    private static func parse(_ line: Data, session: String? = nil) -> [[String: Any]] {
+    private static func parse(_ line: Data, session: String? = nil, agents: URL? = nil) -> [[String: Any]] {
         // Most of a transcript is tool output and bookkeeping; looking for the
         // two kinds that matter is far cheaper than parsing every line.
         guard line.range(of: userMark) != nil || line.range(of: assistantMark) != nil else { return [] }
@@ -144,8 +147,12 @@ enum RemoteTranscript {
               let type = object["type"] as? String,
               type == "user" || type == "assistant",
               (object["isSidechain"] as? Bool) != true,
-              (object["isMeta"] as? Bool) != true,
               let message = object["message"] as? [String: Any] else { return [] }
+        // A message from an agent or another session is marked meta, like the
+        // bookkeeping that stays out, but it is worth reading.
+        let origin = object["origin"] as? [String: Any]
+        let peer = origin?["kind"] as? String == "peer" ? origin : nil
+        guard (object["isMeta"] as? Bool) != true || peer != nil else { return [] }
         let time = object["timestamp"] as? String
         var entries: [[String: Any]] = []
         func add(_ role: String, _ text: String, _ extra: [String: Any] = [:]) {
@@ -164,14 +171,45 @@ enum RemoteTranscript {
             return entries
         }
 
+        if type == "user", let peer {
+            let from = peer["from"] as? String ?? ""
+            let name = agentName(from, in: agents)
+            if peer["handback"] as? Bool == true {
+                // An agent's final report, as it wrote it.
+                let report = (peer["handbackReportText"] as? String)?.nonEmpty
+                    ?? (message["content"] as? String).flatMap { backgroundNews($0, agents: agents)?.text } ?? ""
+                add("agent", report.trimmingCharacters(in: .whitespacesAndNewlines),
+                    ["event": "report", "name": name ?? (peer["name"] as? String) ?? "an agent"])
+            } else {
+                let body = (peer["body"] as? String) ?? (message["content"] as? String) ?? ""
+                var extra: [String: Any] = ["event": "message"]
+                if let name { extra["name"] = name }
+                add("agent", body.trimmingCharacters(in: .whitespacesAndNewlines), extra)
+            }
+            return entries
+        }
         if type == "user" {
+            // A background task or an agent reporting back, as the terminal
+            // shows it, before it could pass for something you wrote.
+            func heard(_ text: String) {
+                if let news = backgroundNews(text, agents: agents) { add(news.role, news.text, news.extra) }
+                else if let said = userText(text) { add(said.role, said.text) }
+            }
+            // An agent that ran in the foreground: its result is the end of it.
+            if let result = object["toolUseResult"] as? [String: Any], let id = result["agentId"] as? String,
+               (result["isAsync"] as? Bool) != true, result["status"] as? String == "completed" {
+                let name = agentName(id, in: agents) ?? (result["description"] as? String) ?? "Agent"
+                var extra: [String: Any] = ["event": "finished"]
+                if let ms = (result["totalDurationMs"] as? NSNumber)?.doubleValue { extra["duration"] = ms / 1000 }
+                add("agent", "Agent \"\(name)\" finished", extra)
+            }
             if let text = message["content"] as? String {
-                if let said = userText(text) { add(said.role, said.text) }
+                heard(text)
             } else if let blocks = message["content"] as? [[String: Any]] {
                 for block in blocks {
                     switch block["type"] as? String {
                     case "text":
-                        if let said = userText(block["text"] as? String ?? "") { add(said.role, said.text) }
+                        heard(block["text"] as? String ?? "")
                     case "image":
                         add("user", "[image]")
                     case "tool_result" where (block["is_error"] as? Bool) == true:
@@ -204,6 +242,21 @@ enum RemoteTranscript {
                 case "tool_use":
                     let name = block["name"] as? String ?? "Tool"
                     let input = block["input"] as? [String: Any] ?? [:]
+                    // An agent it starts, or a message it sends one, is a line
+                    // of its own, as in the terminal, not one of the tools.
+                    if name == "Agent" || name == "Task" {
+                        let background = input["run_in_background"] as? Bool == true
+                            || (input["run_in_background"] as? String)?.lowercased() == "true"
+                        add("agent", (input["description"] as? String) ?? "Agent",
+                            ["event": "started", "kind": (input["subagent_type"] as? String) ?? "",
+                             "background": background])
+                        break
+                    }
+                    if name == "SendMessage", let to = input["to"] as? String, let agent = agentName(to, in: agents) {
+                        let said = (input["summary"] as? String) ?? (input["message"] as? String) ?? ""
+                        add("agent", clip(said, 200), ["event": "sent", "name": agent])
+                        break
+                    }
                     add("tool", detail(of: name, input), ["tool": displayName(name)])
                     // What it opened on the Mac, as something the phone can open too.
                     if name == "Bash", let command = input["command"] as? String {
@@ -237,6 +290,7 @@ enum RemoteTranscript {
         if text.contains("<local-command-stdout>") || text.contains("<bash-stdout>")
             || text.contains("<local-command-caveat>") { return nil }
         if text.contains("<task-notification>") { return ("note", "A background task reported back") }
+        if text.contains("<agent-message") { return ("note", "A message from another session") }
         text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         if text.hasPrefix("[Request interrupted") { return ("note", "Interrupted") }
@@ -245,6 +299,164 @@ enum RemoteTranscript {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         return ("user", text)
+    }
+
+    // MARK: - Agents
+
+    /// Where Claude Code keeps a session's agents: one transcript and one
+    /// `.meta.json` (what it is for, and whether it finished) each.
+    static func agentsFolder(of transcript: URL) -> URL {
+        transcript.deletingPathExtension().appendingPathComponent("subagents")
+    }
+
+    private static let namesLock = NSLock()
+    private static var names: [String: String] = [:]
+
+    /// An agent's description, from its `.meta.json`; nil for an id that is
+    /// not one of this session's agents (another session, say).
+    private static func agentName(_ id: String, in folder: URL?) -> String? {
+        guard let folder, !id.isEmpty, !id.contains("/") else { return nil }
+        let meta = folder.appendingPathComponent("agent-\(id).meta.json")
+        namesLock.lock()
+        if let known = names[meta.path] { namesLock.unlock(); return known }
+        namesLock.unlock()
+        guard let data = try? Data(contentsOf: meta),
+              let info = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        let name = (info["description"] as? String)?.nonEmpty ?? (info["agentType"] as? String) ?? "Agent"
+        namesLock.lock(); names[meta.path] = name; namesLock.unlock()
+        return name
+    }
+
+    /// A task-notification, or a message from an agent, as one line: what
+    /// the terminal says ("Agent "Audit" finished · 2m 30s", "Background
+    /// command … completed"), and an agent's report in full. Nil for
+    /// anything else.
+    private static func backgroundNews(_ raw: String, agents: URL?) -> (role: String, text: String, extra: [String: Any])? {
+        if raw.contains("<task-notification>") {
+            let summary = tag("summary", in: raw) ?? "A background task reported back"
+            guard summary.hasPrefix("Agent \"") else { return ("note", clip(summary, 200), [:]) }
+            let status = tag("status", in: raw) ?? ""
+            var extra: [String: Any] = [
+                "event": status == "failed" ? "failed"
+                    : summary.hasSuffix(" finished") ? "finished"
+                    : status == "killed" || status == "stopped" ? "stopped" : "update",
+            ]
+            if let ms = tag("duration_ms", in: raw).flatMap(Double.init) { extra["duration"] = ms / 1000 }
+            return ("agent", clip(summary, 240), extra)
+        }
+        guard let open = raw.range(of: "<agent-message"),
+              let head = raw.range(of: ">", range: open.upperBound..<raw.endIndex) else { return nil }
+        let attributes = String(raw[open.upperBound..<head.lowerBound])
+        let from = attributes.range(of: #"from="([^"]*)""#, options: .regularExpression)
+            .map { String(attributes[$0].dropFirst(6).dropLast()) } ?? ""
+        var body = String(raw[head.upperBound...])
+        if let close = body.range(of: "</agent-message>") { body = String(body[..<close.lowerBound]) }
+        let name = agentName(from, in: agents)
+        // What an agent hands back when it is done: the report, without the
+        // frame around it, and without the two spaces each line is indented by.
+        if body.contains("[Subagent hand-back]") {
+            if let start = body.range(of: "The report follows:") { body = String(body[start.upperBound...]) }
+            let report = body.components(separatedBy: "\n")
+                .map { $0.hasPrefix("  ") ? String($0.dropFirst(2)) : $0 }
+                .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            return ("agent", report, ["event": "report", "name": name ?? "an agent"])
+        }
+        var extra: [String: Any] = ["event": "message"]
+        if let name { extra["name"] = name }
+        return ("agent", body.trimmingCharacters(in: .whitespacesAndNewlines), extra)
+    }
+
+    /// The agents of a session that are still at it: not marked finished,
+    /// and written to in the last hours (one whose session ended without a
+    /// word is not shown forever). With what each is doing now.
+    static func runningAgents(of transcript: URL) -> [[String: Any]] {
+        let folder = agentsFolder(of: transcript)
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .creationDateKey]
+        guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys)
+        else { return [] }
+        let now = Date()
+        var list: [[String: Any]] = []
+        var latest: [String: String]?
+        for file in files where file.pathExtension == "jsonl" {
+            guard let values = try? file.resourceValues(forKeys: Set(keys)),
+                  let modified = values.contentModificationDate,
+                  now.timeIntervalSince(modified) < 3 * 3600 else { continue }
+            let meta = file.deletingPathExtension().appendingPathExtension("meta.json")
+            guard let data = try? Data(contentsOf: meta),
+                  let info = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { continue }
+            // Done with its turn, but its own commands still run: the terminal
+            // keeps it in the list ("waiting on 2 shells"), and so does this.
+            var waiting = false
+            if info["finished"] as? Bool == true {
+                if latest == nil { latest = latestNews(in: transcript) }
+                let id = String(file.deletingPathExtension().lastPathComponent.dropFirst("agent-".count))
+                guard latest?[id]?.contains("waiting on its own background work") == true else { continue }
+                waiting = true
+            }
+            var item: [String: Any] = [
+                "name": (info["description"] as? String)?.nonEmpty ?? "Agent",
+                "kind": (info["agentType"] as? String) ?? "",
+                "since": (values.creationDate ?? modified).timeIntervalSince1970,
+                "lastAt": modified.timeIntervalSince1970,
+            ]
+            if waiting { item["doing"] = "waiting on its own background work" }
+            else if let doing = lastStep(of: file) { item["doing"] = doing }
+            list.append(item)
+        }
+        return list.sorted { ($0["since"] as? Double ?? 0) < ($1["since"] as? Double ?? 0) }
+    }
+
+    private static var newsCache: [String: (size: UInt64, latest: [String: String])] = [:]
+
+    /// The last task-notification of each agent, by agent id, from the end of
+    /// the session's transcript. Read again only when the transcript grew.
+    private static func latestNews(in transcript: URL) -> [String: String] {
+        guard let handle = try? FileHandle(forReadingFrom: transcript) else { return [:] }
+        defer { try? handle.close() }
+        let size = (try? handle.seekToEnd()) ?? 0
+        namesLock.lock()
+        if let cached = newsCache[transcript.path], cached.size == size { namesLock.unlock(); return cached.latest }
+        namesLock.unlock()
+        try? handle.seek(toOffset: size > 1_000_000 ? size - 1_000_000 : 0)
+        let data = (try? handle.readToEnd()) ?? Data()
+        let mark = Data("<task-notification>".utf8)
+        var latest: [String: String] = [:]
+        for line in data.split(separator: 0x0A) where line.range(of: mark) != nil {
+            guard let object = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any] else { continue }
+            let message = object["message"] as? [String: Any]
+            let text = (message?["content"] as? String)
+                ?? (message?["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined(separator: "\n")
+                ?? (object["content"] as? String) ?? ""
+            if let id = tag("task-id", in: text), let summary = tag("summary", in: text) { latest[id] = summary }
+        }
+        namesLock.lock(); newsCache[transcript.path] = (size, latest); namesLock.unlock()
+        return latest
+    }
+
+    /// The last thing an agent did, from the end of its transcript: the tool
+    /// it called ("Bash · npm test"), or the start of what it said.
+    private static func lastStep(of file: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+        defer { try? handle.close() }
+        let size = (try? handle.seekToEnd()) ?? 0
+        try? handle.seek(toOffset: size > 98_304 ? size - 98_304 : 0)
+        guard let data = try? handle.readToEnd() else { return nil }
+        for line in data.split(separator: 0x0A).reversed() where line.range(of: assistantMark) != nil {
+            guard let object = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
+                  let blocks = (object["message"] as? [String: Any])?["content"] as? [[String: Any]] else { continue }
+            for block in blocks.reversed() {
+                if block["type"] as? String == "tool_use" {
+                    let name = block["name"] as? String ?? "Tool"
+                    let what = detail(of: name, block["input"] as? [String: Any] ?? [:])
+                    return what.isEmpty ? displayName(name) : "\(displayName(name)) · \(clip(what, 90))"
+                }
+                if block["type"] as? String == "text",
+                   let text = (block["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty {
+                    return clip(text, 100)
+                }
+            }
+        }
+        return nil
     }
 
     private static func tag(_ name: String, in text: String) -> String? {
