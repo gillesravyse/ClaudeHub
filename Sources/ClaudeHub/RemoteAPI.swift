@@ -21,7 +21,7 @@ enum RemoteAPI {
         }
         // Something a conversation opened, through a ticket the page asked for.
         if request.method == "GET", request.path.hasPrefix("/v/") {
-            return OpenedFiles.serve(request.path) ?? .notFound
+            return OpenedFiles.serve(request) ?? .notFound
         }
         let staticFiles: Set<String> = ["/", "/index.html", "/manifest.webmanifest", "/icon.png", "/sw.js"]
         if request.method == "GET", staticFiles.contains(request.path) {

@@ -337,8 +337,8 @@ enum OpenedFiles {
     ])
 
     /// `/v/<ticket>/<path>`, or nil for anything that is not there or not allowed.
-    static func serve(_ path: String) -> HTTPResponse? {
-        let parts = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+    static func serve(_ request: HTTPRequest) -> HTTPResponse? {
+        let parts = request.path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
         guard parts.count >= 3, parts[0] == "v" else { return nil }
         lock.lock()
         let ticket = tickets[parts[1]]
@@ -360,14 +360,20 @@ enum OpenedFiles {
         let resolved = file.resolvingSymlinksInPath()
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDirectory), !isDirectory.boolValue,
-              let size = (try? FileManager.default.attributesOfItem(atPath: resolved.path))?[.size] as? NSNumber,
-              size.intValue <= 64 * 1024 * 1024,
-              let data = try? Data(contentsOf: resolved) else { return nil }
+              let attributes = try? FileManager.default.attributesOfItem(atPath: resolved.path),
+              let size = (attributes[.size] as? NSNumber)?.intValue,
+              size <= 64 * 1024 * 1024 else { return nil }
+        let modified = attributes[.modificationDate] as? Date ?? Date()
 
         let ext = file.pathExtension.lowercased()
         var type = UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"
-        var headers = ["X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=3600",
-                       "Referrer-Policy": "no-referrer"]
+        // The browser keeps a copy but asks each time whether it changed:
+        // Claude often makes a picture again under the same name, and a kept
+        // copy would show the one from before the fix. "Not changed" is a few
+        // bytes; a page's pictures can be megabytes, slow over the bridge.
+        let tag = "\"\(size)-\(Int64(modified.timeIntervalSince1970 * 1000))\""
+        var headers = ["X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache",
+                       "Referrer-Policy": "no-referrer", "ETag": tag, "Last-Modified": httpDate.string(from: modified)]
         let raster = imageExtensions.contains(ext) && ext != "heic" && ext != "heif"
         let text = UTType(filenameExtension: ext)?.conforms(to: .text) == true && !htmlExtensions.contains(ext)
         if raster || ext == "pdf" || ["mp4", "webm", "mov", "mp3", "m4a", "wav"].contains(ext) {
@@ -388,6 +394,32 @@ enum OpenedFiles {
                 + (file.lastPathComponent.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "file")
             headers["Content-Security-Policy"] = "sandbox; default-src 'none'"
         }
+        if unchanged(request, tag: tag, modified: modified) {
+            return HTTPResponse(status: 304, contentType: type, body: Data(), headers: headers)
+        }
+        guard let data = try? Data(contentsOf: resolved) else { return nil }
         return HTTPResponse(status: 200, contentType: type, body: data, headers: headers)
     }
+
+    /// Whether the browser's kept copy is still this file. Its tag decides
+    /// when it sends one, as it is finer than the date's whole seconds.
+    private static func unchanged(_ request: HTTPRequest, tag: String, modified: Date) -> Bool {
+        if let match = request.headers["if-none-match"] {
+            return match.split(separator: ",").contains {
+                let candidate = $0.trimmingCharacters(in: .whitespaces)
+                return candidate == "*" || candidate == tag || candidate == "W/" + tag
+            }
+        }
+        guard let since = request.headers["if-modified-since"].flatMap(httpDate.date(from:)) else { return false }
+        return modified.timeIntervalSince1970.rounded(.down) <= since.timeIntervalSince1970
+    }
+
+    /// The date form HTTP uses: Sun, 13 Dec 2026 12:53:55 GMT.
+    private static let httpDate: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "GMT")
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        return formatter
+    }()
 }

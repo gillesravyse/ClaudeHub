@@ -166,15 +166,24 @@ final class RemoteServer {
 
     private func send(_ response: HTTPResponse, on connection: NWConnection) {
         var head = "HTTP/1.1 \(response.status) \(Self.reason(response.status))\r\n"
-        head += "Content-Type: \(response.contentType)\r\n"
-        head += "Content-Length: \(response.body.count)\r\n"
-        head += "Cache-Control: no-store\r\n"
-        head += "X-Content-Type-Options: nosniff\r\n"
-        head += "Referrer-Policy: no-referrer\r\n"
+        // A 304 has no body, and a length there would be read as the length
+        // of the copy the browser keeps.
+        let unchanged = response.status == 304
+        if !unchanged {
+            head += "Content-Type: \(response.contentType)\r\n"
+            head += "Content-Length: \(response.body.count)\r\n"
+        }
+        // Defaults that give way to a response's own: a browser reads two
+        // Cache-Control lines as one, and no-store then wins over the rest.
+        let own = Set(response.headers.keys.map { $0.lowercased() })
+        for (name, value) in [("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
+                              ("Referrer-Policy", "no-referrer")] where !own.contains(name.lowercased()) {
+            head += "\(name): \(value)\r\n"
+        }
         for (name, value) in response.headers { head += "\(name): \(value)\r\n" }
         head += "Connection: close\r\n\r\n"
         var data = Data(head.utf8)
-        data.append(response.body)
+        if !unchanged { data.append(response.body) }
         connection.send(content: data, completion: .contentProcessed { _ in connection.cancel() })
     }
 
@@ -242,6 +251,7 @@ final class RemoteServer {
     private static func reason(_ status: Int) -> String {
         switch status {
         case 200: return "OK"
+        case 304: return "Not Modified"
         case 400: return "Bad Request"
         case 401: return "Unauthorized"
         case 403: return "Forbidden"

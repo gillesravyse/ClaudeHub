@@ -1697,7 +1697,11 @@ function localCard(item) {
 
 async function openViewer(kind, name, urlPromise) {
   const body = $('#viewerBody');
+  const sub = $('#viewer .sub');
   $('#viewerTitle').textContent = name;
+  // Over the bridge a page's pictures can take a while: until they are in,
+  // empty boxes should read as still coming, not as broken.
+  sub.textContent = 'Loading from the Mac…';
   $('#viewerOpen').removeAttribute('href');
   body.className = 'viewer-body' + (kind === 'image' ? ' picture' : '');
   body.innerHTML = '';
@@ -1714,6 +1718,11 @@ async function openViewer(kind, name, urlPromise) {
   body.innerHTML = kind === 'image'
     ? `<img src="${esc(url)}" alt="${esc(name)}">`
     : `<iframe sandbox="allow-scripts allow-popups allow-forms allow-modals" src="${esc(url)}" title="${esc(name)}"></iframe>`;
+  // A frame's load comes once the page and everything in it is in.
+  const shown = body.firstElementChild;
+  const settle = (text) => () => { if (body.firstElementChild === shown) sub.textContent = text; };
+  shown.addEventListener('load', settle('Opened on the Mac'), { once: true });
+  shown.addEventListener('error', settle('Could not be loaded'), { once: true });
 }
 function closeViewer() {
   $('#viewer').hidden = true;
