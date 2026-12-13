@@ -106,6 +106,14 @@ enum RemoteTranscript {
             if let time { entry["ts"] = time }
             entries.append(entry)
         }
+        // Claude Code's summary of what came before, after a compaction: one
+        // quiet line in the conversation, not a long message of yours.
+        if type == "user", (object["isCompactSummary"] as? Bool) == true {
+            let text = message["content"] as? String
+                ?? (message["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
+            add("compacted", text)
+            return entries
+        }
 
         if type == "user" {
             if let text = message["content"] as? String {

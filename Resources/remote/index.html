@@ -22,7 +22,7 @@
   /* The list column is a second neutral layer; hover and selection are tints. */
   --side: #f6f6f8; --hover: rgba(0,0,0,.045); --selected: rgba(0,0,0,.075);
   /* How wide the conversation and the composer run on a big screen. */
-  --col: 960px;
+  --col: 1100px;
   color-scheme: light dark;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
 }
@@ -321,18 +321,20 @@ body.wide .sheet:not([hidden]) .sheet-card { animation: none; }
 
 /* Conversation extras */
 /* A run of tools: one quiet line, its arrow in the gutter. */
-details.tools { margin: .2em 0 1.1em; padding-left: 20px; position: relative; }
-details.tools > summary {
+details.tools, details.compacted { margin: .2em 0 1.1em; padding-left: 20px; position: relative; }
+details.tools > summary, details.compacted > summary {
   list-style: none; cursor: pointer; font-size: 14px; color: var(--muted); padding: 2px 0; user-select: none;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-details.tools > summary::-webkit-details-marker { display: none; }
-details.tools > summary::before {
+details.tools > summary::-webkit-details-marker, details.compacted > summary::-webkit-details-marker { display: none; }
+details.tools > summary::before, details.compacted > summary::before {
   content: ""; position: absolute; left: 3px; top: 9px; width: 0; height: 0;
   border-left: 5px solid currentColor; border-top: 4px solid transparent; border-bottom: 4px solid transparent;
   transition: transform .15s;
 }
-details.tools[open] > summary::before { transform: rotate(90deg); }
+details.tools[open] > summary::before, details.compacted[open] > summary::before { transform: rotate(90deg); }
+/* After a compaction: the summary Claude Code made, folded away. */
+.compacted-text { white-space: pre-wrap; font-size: 13.5px; line-height: 1.5; color: var(--muted); margin: .5em 0 0; max-height: 50vh; overflow: auto; }
 details.tools > summary.error { color: var(--red); }
 .when { font-size: 11.5px; color: var(--muted); padding-left: 20px; margin: 0 0 1.2em; }
 #chat { position: relative; }
@@ -1297,7 +1299,7 @@ function showPending(message) {
 }
 function settlePending(entries) {
   const box = $('#messages');
-  const arrived = entries.filter((entry) => entry.role === 'user' && entry.text !== '[image]').length;
+  const arrived = entries.filter((entry) => entry.role === 'user' && entry.text !== '[image]' && !compacted(entry)).length;
   if (chat) chat.userSeen = (chat.userSeen || 0) + arrived;
   for (let i = 0; i < arrived; i += 1) box.querySelector('.pending')?.remove();
   // Still on its way: kept under whatever came in meanwhile.
@@ -1317,7 +1319,7 @@ function clock(iso) {
 // that opens to show each of them. One that failed keeps the line red.
 function addTool(box, entry) {
   let group = box.lastElementChild;
-  if (!group || group.tagName !== 'DETAILS') {
+  if (!group?.classList.contains('tools')) {
     group = document.createElement('details');
     group.className = 'tools';
     if (entry.ts) group.dataset.ts = entry.ts;
@@ -1340,11 +1342,21 @@ function addTool(box, entry) {
   summary.innerHTML = what + (group._errors ? ` · ${group._errors} failed` : '');
 }
 
+// Claude Code's summary after a compaction. The Mac marks it; an app that has
+// not been restarted yet sends it as a message of yours, known by how it starts.
+const compacted = (entry) => entry.role === 'compacted'
+  || (entry.role === 'user' && entry.text.startsWith('This session is being continued from a previous conversation'));
+
 function appendEntries(box, entries) {
   for (const entry of entries) {
     if (entry.role === 'tool') { addTool(box, entry); continue; }
     if (entry.role === 'opened') { addOpened(box, entry); continue; }
     const ts = entry.ts ? ` data-ts="${esc(entry.ts)}"` : '';
+    if (compacted(entry)) {
+      box.insertAdjacentHTML('beforeend', `<details class="compacted"${ts}><summary>Conversation compacted</summary>`
+        + `<div class="compacted-text">${esc(entry.text)}</div></details>`);
+      continue;
+    }
     if (entry.role === 'user' && entry.text === '[image]') { box.insertAdjacentHTML('beforeend', `<div class="sent-image"${ts}>${icon('image')}Image</div>`); continue; }
     let html = '';
     if (entry.role === 'user') {
