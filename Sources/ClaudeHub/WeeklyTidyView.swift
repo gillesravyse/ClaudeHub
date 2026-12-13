@@ -69,7 +69,7 @@ struct WeeklyTidyView: View {
             Button("Cancel", role: .cancel) { confirmTrash = nil }
         } message: {
             Text("\(confirmTrash?.count ?? 0) conversations in \(confirmTrash?.project.name ?? ""). "
-                 + "Any open in a tab, or with new messages since the tidy, are left alone. "
+                 + "Any pinned, open in a tab, or with new messages since the tidy, are left alone. "
                  + "They can be restored from the Trash in Finder.")
         }
     }
