@@ -461,6 +461,14 @@ details.tools > summary.error { color: var(--red); }
   background: color-mix(in srgb, var(--bg) 85%, transparent); z-index: 8; pointer-events: none;
 }
 .status button.move { color: var(--accent); font-weight: 600; white-space: nowrap; }
+.status button.act {
+  display: inline-flex; align-items: center; gap: 5px; flex: none; padding: 3px 11px; border-radius: 999px;
+  border: 1px solid var(--line); background: none; font-size: 13px; font-weight: 600; white-space: nowrap; color: var(--muted);
+}
+.status button.act .i { width: 12px; height: 12px; }
+.status button.act.stop { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, var(--line)); }
+.status button.act.start { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+@media (hover: hover) { .status button.act:hover { background: var(--hover); } }
 .slash { margin: 0 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); flex: none; overflow: hidden; }
 .slash button { display: block; width: 100%; text-align: left; padding: 9px 12px; font-size: 14px; border-bottom: 1px solid var(--line); }
 .slash button:last-child { border-bottom: 0; }
@@ -1635,10 +1643,12 @@ function renderChrome(data) {
   renderUsage();
   $('#micBtn').hidden = !(canRecord && serverCan('voice'));
   $('#status').innerHTML = `${dot(tab.activity)}<div class="grow">${text}</div>`
-    + (canStart ? `<button class="start" id="startBtn">${tab.activity === 'dead' ? 'Restart' : 'Start'}</button>` : '')
-    + (working ? '<button class="stop" id="stopBtn" title="Esc on the Mac">Stop</button>' : '')
+    // Buttons that look like buttons: the move to another account quiet,
+    // Stop at the end, where the thumb finds it.
+    + (canStart ? `<button class="act start" id="startBtn">${tab.activity === 'dead' ? 'Restart' : 'Start'}</button>` : '')
     + (tab.moveTo && !canStart
-      ? `<button class="move" id="moveBtn" title="Restart it on ${esc(tab.moveTo)}; the conversation carries on">Move to ${esc(tab.moveTo)}</button>` : '');
+      ? `<button class="act move" id="moveBtn" title="Restart it on ${esc(tab.moveTo)}; the conversation carries on">Move to ${esc(tab.moveTo)}</button>` : '')
+    + (working ? `<button class="act stop" id="stopBtn" title="Esc on the Mac">${icon('stop')}Stop</button>` : '');
   $('#sendBtn').disabled = canStart;
 
   const question = $('#question');
@@ -1664,9 +1674,10 @@ function renderChrome(data) {
 }
 
 $('#status').addEventListener('click', async (event) => {
-  if (event.target.id === 'stopBtn') return stopClaude();
-  if (event.target.id === 'moveBtn') return restartChat();
-  if (event.target.id !== 'startBtn' || !chat) return;
+  const id = event.target.closest('button')?.id;
+  if (id === 'stopBtn') return stopClaude();
+  if (id === 'moveBtn') return restartChat();
+  if (id !== 'startBtn' || !chat) return;
   try { await api('/api/start', { id: chat.id }); toast('Starting…'); } catch (error) { toast(error.message); }
 });
 
@@ -1946,6 +1957,15 @@ function renderAgents(list) {
       + `<span class="since">${esc(when)}</span></div>`;
   });
   if ((list || []).length > 5) rows.push(`<div class="agent-now">+${list.length - 5} more</div>`);
+  // A card still "working" whose agent the Mac no longer counts as at work:
+  // its turn ended, or its session was restarted. Not for one just started,
+  // which the list may not have yet.
+  if (Array.isArray(list)) {
+    for (const card of $('#messages').querySelectorAll('.agent-card.running')) {
+      const age = Date.now() - Date.parse(card.dataset.ts || '');
+      if (age > 120000 && !list.some((agent) => agent.name === card.dataset.agent)) setCard(card, 'finished', 'done');
+    }
+  }
   for (const agent of list || []) {
     const card = [...$('#messages').querySelectorAll('.agent-card.running')].reverse().find((one) => one.dataset.agent === agent.name);
     if (!card) continue;

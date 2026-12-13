@@ -339,7 +339,9 @@ enum RemoteAPI {
             result["reset"] = chunk.reset
             // The agents at work for it, as the list under the prompt on the
             // Mac shows them: only while the session itself runs.
-            if manager.isRunning(tab.id) { result["agents"] = RemoteTranscript.runningAgents(of: url) }
+            if manager.isRunning(tab.id) {
+                result["agents"] = RemoteTranscript.runningAgents(of: url, since: manager.launchDate(of: tab.id))
+            }
         } else {
             result["entries"] = [[String: Any]]()
             result["next"] = from

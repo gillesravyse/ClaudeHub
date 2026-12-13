@@ -412,7 +412,9 @@ enum RemoteTranscript {
     /// The agents of a session that are still at it: not marked finished,
     /// and written to in the last hours (one whose session ended without a
     /// word is not shown forever). With what each is doing now.
-    static func runningAgents(of transcript: URL) -> [[String: Any]] {
+    /// `since`: when the session's process started. Agents live in it, so
+    /// one that wrote nothing since then went with the last one.
+    static func runningAgents(of transcript: URL, since: Date? = nil) -> [[String: Any]] {
         let folder = agentsFolder(of: transcript)
         let keys: [URLResourceKey] = [.contentModificationDateKey, .creationDateKey]
         guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys)
@@ -423,18 +425,24 @@ enum RemoteTranscript {
         for file in files where file.pathExtension == "jsonl" {
             guard let values = try? file.resourceValues(forKeys: Set(keys)),
                   let modified = values.contentModificationDate,
-                  now.timeIntervalSince(modified) < 3 * 3600 else { continue }
+                  now.timeIntervalSince(modified) < 3 * 3600,
+                  modified.timeIntervalSince(since ?? .distantPast) > -5 else { continue }
             let meta = file.deletingPathExtension().appendingPathExtension("meta.json")
             guard let data = try? Data(contentsOf: meta),
                   let info = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { continue }
-            // Done with its turn, but its own commands still run: the terminal
-            // keeps it in the list ("waiting on 2 shells"), and so does this.
-            // So does one that said so last and has been quiet since.
+            // At work only while its own transcript says so: a turn that is
+            // still going (a tool call waiting for its result, a notice just
+            // in). A turn that ended is done, unless its last notice says it
+            // waits on its own commands; the terminal lists those as
+            // "waiting on 2 shells". Not being marked finished says little:
+            // an agent whose session was restarted never is.
             if latest == nil { latest = latestNews(in: transcript) }
             let id = String(file.deletingPathExtension().lastPathComponent.dropFirst("agent-".count))
             let saysWaiting = latest?[id]?.contains("waiting on its own background work") == true
-            if info["finished"] as? Bool == true, !saysWaiting { continue }
-            let waiting = saysWaiting && now.timeIntervalSince(modified) > 60
+            let step = agentStep(of: file, now: now)
+            let finished = info["finished"] as? Bool == true
+            let waiting = !step.working && saysWaiting
+            guard (step.working && !finished) || waiting else { continue }
             var item: [String: Any] = [
                 "name": (info["description"] as? String)?.nonEmpty ?? "Agent",
                 "kind": (info["agentType"] as? String) ?? "",
@@ -442,7 +450,7 @@ enum RemoteTranscript {
                 "lastAt": modified.timeIntervalSince1970,
             ]
             if waiting { item["doing"] = "waiting on its own background work" }
-            else if let doing = lastStep(of: file) { item["doing"] = doing }
+            else if let doing = step.doing { item["doing"] = doing }
             list.append(item)
         }
         return list.sorted { ($0["since"] as? Double ?? 0) < ($1["since"] as? Double ?? 0) }
@@ -457,12 +465,16 @@ enum RemoteTranscript {
         defer { try? handle.close() }
         let size = (try? handle.seekToEnd()) ?? 0
         namesLock.lock()
-        if let cached = newsCache[transcript.path], cached.size == size { namesLock.unlock(); return cached.latest }
+        let cached = newsCache[transcript.path]
         namesLock.unlock()
-        try? handle.seek(toOffset: size > 1_000_000 ? size - 1_000_000 : 0)
+        if let cached, cached.size == size { return cached.latest }
+        // What was added since the last look, on top of what that found; the
+        // first look reads the last 4 MB.
+        var latest = cached.map { $0.size < size ? $0.latest : [:] } ?? [:]
+        let from = cached.map { $0.size < size ? $0.size : 0 } ?? 0
+        try? handle.seek(toOffset: max(from, size > 4_000_000 ? size - 4_000_000 : 0))
         let data = (try? handle.readToEnd()) ?? Data()
         let mark = Data("<task-notification>".utf8)
-        var latest: [String: String] = [:]
         for line in data.split(separator: 0x0A) where line.range(of: mark) != nil {
             guard let object = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any] else { continue }
             let message = object["message"] as? [String: Any]
@@ -475,30 +487,50 @@ enum RemoteTranscript {
         return latest
     }
 
-    /// The last thing an agent did, from the end of its transcript: the tool
-    /// it called ("Bash · npm test"), or the start of what it said.
-    private static func lastStep(of file: URL) -> String? {
-        guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+    /// Whether an agent is at work, from the end of its own transcript, and
+    /// what it is doing: the tool it called ("Bash · Run the box tests"). Its
+    /// last word decides: a tool call, or a tool's result it has yet to answer,
+    /// is work; a turn ended ("end_turn") is not; a notice or a line of text
+    /// from the last two minutes is work just begun or about to go on.
+    private static func agentStep(of file: URL, now: Date) -> (working: Bool, doing: String?) {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return (false, nil) }
         defer { try? handle.close() }
         let size = (try? handle.seekToEnd()) ?? 0
         try? handle.seek(toOffset: size > 98_304 ? size - 98_304 : 0)
-        guard let data = try? handle.readToEnd() else { return nil }
-        for line in data.split(separator: 0x0A).reversed() where line.range(of: assistantMark) != nil {
-            guard let object = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
-                  let blocks = (object["message"] as? [String: Any])?["content"] as? [[String: Any]] else { continue }
-            for block in blocks.reversed() {
-                if block["type"] as? String == "tool_use" {
-                    let name = block["name"] as? String ?? "Tool"
-                    let what = detail(of: name, block["input"] as? [String: Any] ?? [:])
-                    return what.isEmpty ? displayName(name) : "\(displayName(name)) · \(clip(what, 90))"
-                }
-                if block["type"] as? String == "text",
-                   let text = (block["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty {
-                    return clip(text, 100)
-                }
-            }
+        guard let data = try? handle.readToEnd() else { return (false, nil) }
+        func toolLine(_ block: [String: Any]) -> String {
+            let name = block["name"] as? String ?? "Tool"
+            let what = detail(of: name, block["input"] as? [String: Any] ?? [:])
+            return what.isEmpty ? displayName(name) : "\(displayName(name)) · \(clip(what, 90))"
         }
-        return nil
+        var answering = false   // its last word was a tool's result
+        for line in data.split(separator: 0x0A).reversed()
+        where line.range(of: assistantMark) != nil || line.range(of: userMark) != nil {
+            guard let object = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
+                  let type = object["type"] as? String, type == "assistant" || type == "user",
+                  let message = object["message"] as? [String: Any] else { continue }
+            let blocks = message["content"] as? [[String: Any]] ?? []
+            let at = (object["timestamp"] as? String).flatMap(isoDate) ?? .distantPast
+            let fresh = now.timeIntervalSince(at) < 120
+            if type == "user" {
+                if blocks.contains(where: { $0["type"] as? String == "tool_result" }) { answering = true; continue }
+                if answering { continue }
+                // A notice or a message for it: work only if it just came.
+                return (fresh, fresh ? "reading a notice" : nil)
+            }
+            if let use = blocks.last(where: { $0["type"] as? String == "tool_use" }) { return (true, toolLine(use)) }
+            if answering { return (true, nil) }
+            let ended = message["stop_reason"] as? String == "end_turn"
+            let said = blocks.compactMap { ($0["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty }.last
+            return (!ended && fresh, said.map { clip($0, 100) })
+        }
+        return (false, nil)
+    }
+
+    private static func isoDate(_ text: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.date(from: text) ?? ISO8601DateFormatter().date(from: text)
     }
 
     private static func tag(_ name: String, in text: String) -> String? {
