@@ -133,20 +133,25 @@ enum RemoteTranscript {
                 }
             }
         } else if let blocks = message["content"] as? [[String: Any]] {
+            func say(_ raw: String) {
+                let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { return }
+                // A page, picture or PDF it names: tappable on the phone,
+                // as if it had opened it.
+                let mentions = OpenedFiles.mentioned(in: text, cwd: object["cwd"] as? String)
+                if let session, !mentions.isEmpty { OpenedFiles.note(mentions.map(\.item), session: session) }
+                add("assistant", text, mentions.isEmpty ? [:] : ["links": mentions.map { mention -> [String: Any] in
+                    var link = mention.item.json
+                    link["text"] = mention.written
+                    return link
+                }])
+            }
             for block in blocks {
                 switch block["type"] as? String {
                 case "text":
-                    let text = (block["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !text.isEmpty else { break }
-                    // A page, picture or PDF it names: tappable on the phone,
-                    // as if it had opened it.
-                    let mentions = OpenedFiles.mentioned(in: text, cwd: object["cwd"] as? String)
-                    if let session, !mentions.isEmpty { OpenedFiles.note(mentions.map(\.item), session: session) }
-                    add("assistant", text, mentions.isEmpty ? [:] : ["links": mentions.map { mention -> [String: Any] in
-                        var link = mention.item.json
-                        link["text"] = mention.written
-                        return link
-                    }])
+                    say(block["text"] as? String ?? "")
+                case "thinking" where isNarration(block, display: object["thinkingDisplay"] as? String):
+                    say(block["thinking"] as? String ?? "")
                 case "tool_use":
                     let name = block["name"] as? String ?? "Tool"
                     let input = block["input"] as? [String: Any] ?? [:]
@@ -197,6 +202,29 @@ enum RemoteTranscript {
         guard let open = text.range(of: "<\(name)>"),
               let close = text.range(of: "</\(name)>", range: open.upperBound..<text.endIndex) else { return nil }
         return text[open.upperBound..<close.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// What Claude says between tool calls ("I found the cause, now I check
+    /// X"), which the terminal shows as a line marked "summary", comes as a
+    /// thinking block: its signature names it narration. Real thinking
+    /// reaches the transcript without its text, and stays out.
+    private static func isNarration(_ block: [String: Any], display: String?) -> Bool {
+        guard let text = block["thinking"] as? String,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        if let kind = signatureKind(block["signature"] as? String ?? "") { return kind == "narration" }
+        // A signature that names neither: in this display mode only the
+        // narration carries text.
+        return display == "updates"
+    }
+
+    /// The kind a thinking block's signature names near its start, read from
+    /// the first 81 bytes: "narration" or "thinking", or nil.
+    private static func signatureKind(_ signature: String) -> String? {
+        var head = String(signature.prefix(108)).trimmingCharacters(in: CharacterSet(charactersIn: "="))
+        head += String(repeating: "=", count: (4 - head.count % 4) % 4)
+        guard let bytes = Data(base64Encoded: head) else { return nil }
+        for kind in ["narration", "thinking"] where bytes.range(of: Data(kind.utf8)) != nil { return kind }
+        return nil
     }
 
     private static func resultText(_ block: [String: Any]) -> String {
