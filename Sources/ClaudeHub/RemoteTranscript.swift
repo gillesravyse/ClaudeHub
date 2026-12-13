@@ -16,10 +16,18 @@ enum RemoteTranscript {
         var reset: Bool
     }
 
-    /// How much of the end a first look reads. Tool output makes up most of a
-    /// transcript, so this is still a good stretch of conversation.
+    /// How much of the end a first look reads to begin with.
     private static let tailBytes = 1_500_000
+    /// A first look reads further back until it has this many messages, yours
+    /// and Claude's. Screenshots and the copy of every request Claude Code
+    /// now keeps (`api-request-blob`, a megabyte or more with pictures in it)
+    /// can fill the first stretch without a single message.
+    private static let wantedMessages = 30
+    private static let maxTail = 32_000_000
     private static let maxChunk = 2_000_000
+    /// A message with a few screenshots in it is one line of several
+    /// megabytes. Only a line longer than this is stepped over.
+    private static let maxLine = 64_000_000
 
     /// Everything after byte `requested`, or the tail when `requested` is
     /// negative (a first look) or past the end (the file was replaced).
@@ -29,41 +37,82 @@ enum RemoteTranscript {
         }
         defer { try? handle.close() }
         let size = Int((try? handle.seekToEnd()) ?? 0)
-
-        var start = requested
-        var reset = false
-        var dropFirstLine = false
-        if requested < 0 || requested > size {
-            reset = requested > size
-            start = max(0, size - tail)
-            dropFirstLine = start > 0
+        let session = url.deletingPathExtension().lastPathComponent
+        if requested >= 0, requested <= size {
+            return onward(handle, from: requested, size: size, session: session)
         }
-        let end = min(size, start + maxChunk)
-        guard end > start else { return Chunk(entries: [], next: start, reset: reset) }
-        try? handle.seek(toOffset: UInt64(start))
-        guard let data = try? handle.read(upToCount: end - start), !data.isEmpty else {
-            return Chunk(entries: [], next: start, reset: reset)
-        }
+        return lastStretch(handle, size: size, tail: tail, reset: requested > size, session: session)
+    }
 
-        // Whole lines only: the last one may still be being written.
+    /// What was written after `start`, in whole lines: the last one may still
+    /// be being written.
+    private static func onward(_ handle: FileHandle, from start: Int, size: Int, session: String) -> Chunk {
+        guard size > start else { return Chunk(entries: [], next: start, reset: false) }
+        var end = min(size, start + maxChunk)
+        var data = bytes(handle, start, end)
+        // One line longer than a chunk: read on to where it ends.
+        while data.lastIndex(of: 0x0A) == nil, end < size, end - start < maxLine {
+            let more = min(size, end + maxChunk)
+            data += bytes(handle, end, more)
+            end = more
+        }
         guard let lastNewline = data.lastIndex(of: 0x0A) else {
-            // One line longer than a whole chunk: step over it rather than
-            // stopping here for good.
-            let next = data.count >= maxChunk ? end : start
-            return Chunk(entries: [], next: next, reset: reset)
+            // Longer than any message: step over it rather than stopping here
+            // for good. Otherwise it is still being written.
+            return Chunk(entries: [], next: end - start >= maxLine ? end : start, reset: false)
         }
         let consumed = lastNewline - data.startIndex + 1
-        var body = data.prefix(consumed)
-        // A tail starts mid-line.
-        if dropFirstLine, let first = body.firstIndex(of: 0x0A) {
-            body = body[body.index(after: first)...]
+        return Chunk(entries: entries(in: data.prefix(consumed), session: session),
+                     next: start + consumed, reset: false)
+    }
+
+    /// The end of the conversation: `tail` bytes, and further back, a
+    /// stretch at a time, until it holds enough messages.
+    private static func lastStretch(_ handle: FileHandle, size: Int, tail: Int, reset: Bool,
+                                    session: String) -> Chunk {
+        var found: [[String: Any]] = []
+        var next: Int?          // after the last whole line
+        var readFrom = size     // where the lines read so far begin
+        var window = max(tail, 1)
+        while true {
+            let start = max(0, size - window)
+            var data = bytes(handle, start, readFrom)
+            if next == nil {
+                // The last line may still be being written: stop before it.
+                if let last = data.lastIndex(of: 0x0A) {
+                    data = data.prefix(last + 1)
+                    next = start + data.count
+                    readFrom = start + data.count
+                } else {
+                    data = Data()
+                }
+            }
+            // A stretch starts mid-line: that line is read whole next round.
+            let skip = start > 0 ? (data.firstIndex(of: 0x0A).map { $0 + 1 } ?? data.count) : 0
+            if skip < data.count {
+                found = entries(in: data.subdata(in: skip..<data.count), session: session) + found
+                readFrom = start + skip
+            }
+            let said = found.lazy.filter { ["user", "assistant"].contains($0["role"] as? String ?? "") }.count
+            if start == 0 || said >= wantedMessages || window >= maxTail {
+                return Chunk(entries: found, next: next ?? start, reset: reset)
+            }
+            window *= 2
         }
+    }
+
+    private static func bytes(_ handle: FileHandle, _ start: Int, _ end: Int) -> Data {
+        guard end > start else { return Data() }
+        try? handle.seek(toOffset: UInt64(start))
+        return (try? handle.read(upToCount: end - start)) ?? Data()
+    }
+
+    private static func entries(in body: Data, session: String) -> [[String: Any]] {
         var entries: [[String: Any]] = []
-        let session = url.deletingPathExtension().lastPathComponent
         for line in body.split(separator: 0x0A) {
             entries += parse(Data(line), session: session)
         }
-        return Chunk(entries: entries, next: start + consumed, reset: reset)
+        return entries
     }
 
     /// The first thing you asked in a session: what it was for, which the

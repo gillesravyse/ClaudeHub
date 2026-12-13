@@ -1318,7 +1318,14 @@ async function pollChat() {
     // A Cursor chat has no transcript to read: its screen is the conversation.
     box.innerHTML = `<pre class="screen-inline">${esc(data.screen)}</pre>`;
   } else {
-    if (chat.next < 0 || data.reset) box.innerHTML = '';
+    // A first look replaces what is shown, once there is a transcript to
+    // look at: a new session has none until Claude Code has read your first
+    // message. What you sent and is still on its way stays.
+    if ((chat.next < 0 && data.next >= 0) || data.reset) {
+      const waiting = [...box.querySelectorAll('.pending')];
+      box.innerHTML = '';
+      box.append(...waiting);
+    }
     appendEntries(box, data.entries || []);
     settlePending(data.entries || []);
     chat.next = data.next;
@@ -1346,11 +1353,11 @@ function showPending(message, now = false) {
     + Array.from({ length: images }, () => `<div class="sent-image">${icon('image')}Image</div>`).join('')
     + `<div class="when">${queued ? `Queued, Claude reads it after its current step${sendNow}` : 'Sending…'}</div></div>`);
   box.scrollTop = box.scrollHeight;
+  return box.lastElementChild;
 }
 function settlePending(entries) {
   const box = $('#messages');
   const arrived = entries.filter((entry) => entry.role === 'user' && entry.text !== '[image]' && !compacted(entry)).length;
-  if (chat) chat.userSeen = (chat.userSeen || 0) + arrived;
   for (let i = 0; i < arrived; i += 1) box.querySelector('.pending')?.remove();
   // Still on its way: kept under whatever came in meanwhile.
   for (const waiting of box.querySelectorAll('.pending')) box.appendChild(waiting);
@@ -2093,12 +2100,11 @@ async function send(force = false, now = false) {
   const button = $('#sendBtn');
   button.disabled = true;
   sending = true;
-  const sentIn = chat;
-  const seen = chat.userSeen || 0;
+  // Shown at once: sending takes a moment, longer with pictures or in a
+  // session that is still starting. Taken back if it does not go.
+  const pending = showPending(message, now);
   try {
     await api('/api/send', { id: chat.id, ...message, force, ...(now ? { now: true } : {}) });
-    // Not when the transcript already had it back while this was on its way.
-    if (chat === sentIn && (chat.userSeen || 0) === seen) showPending(message, now);
     if (!Object.keys(held.items).length) rememberSent(input.value.trim());
     renderMacDraft('');
     recall = -1;
@@ -2109,6 +2115,7 @@ async function send(force = false, now = false) {
     saveDraft();
     setTimeout(tick, 400);
   } catch (error) {
+    pending.remove();
     if (error.data?.code === 'draft') {
       // Not sent: it would be typed in where the caret is on the Mac, in
       // the middle of what is there. The text is shown above the box.
