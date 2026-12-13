@@ -257,7 +257,12 @@ enum RemoteTranscript {
                         add("agent", clip(said, 200), ["event": "sent", "name": agent])
                         break
                     }
-                    add("tool", detail(of: name, input), ["tool": displayName(name)])
+                    var extra: [String: Any] = ["tool": displayName(name)]
+                    if name == "Bash", (input["description"] as? String)?.nonEmpty != nil,
+                       let command = (input["command"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) {
+                        extra["command"] = clip(command.components(separatedBy: "\n").first ?? command, 300)
+                    }
+                    add("tool", detail(of: name, input), extra)
                     // What it opened on the Mac, as something the phone can open too.
                     if name == "Bash", let command = input["command"] as? String {
                         let items = OpenedFiles.targets(in: command, cwd: object["cwd"] as? String)
@@ -386,13 +391,12 @@ enum RemoteTranscript {
                   let info = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { continue }
             // Done with its turn, but its own commands still run: the terminal
             // keeps it in the list ("waiting on 2 shells"), and so does this.
-            var waiting = false
-            if info["finished"] as? Bool == true {
-                if latest == nil { latest = latestNews(in: transcript) }
-                let id = String(file.deletingPathExtension().lastPathComponent.dropFirst("agent-".count))
-                guard latest?[id]?.contains("waiting on its own background work") == true else { continue }
-                waiting = true
-            }
+            // So does one that said so last and has been quiet since.
+            if latest == nil { latest = latestNews(in: transcript) }
+            let id = String(file.deletingPathExtension().lastPathComponent.dropFirst("agent-".count))
+            let saysWaiting = latest?[id]?.contains("waiting on its own background work") == true
+            if info["finished"] as? Bool == true, !saysWaiting { continue }
+            let waiting = saysWaiting && now.timeIntervalSince(modified) > 60
             var item: [String: Any] = [
                 "name": (info["description"] as? String)?.nonEmpty ?? "Agent",
                 "kind": (info["agentType"] as? String) ?? "",
@@ -509,7 +513,10 @@ enum RemoteTranscript {
         let text: String?
         switch name {
         case "Bash":
-            text = string("command").map { $0.components(separatedBy: "\n").first ?? $0 }
+            // What it is for, in Claude's words, rather than the command:
+            // a line of shell with its paths is noise on a phone. The
+            // command comes along on its own for when the line is opened.
+            text = string("description") ?? string("command").map { $0.components(separatedBy: "\n").first ?? $0 }
         case "Read", "Edit", "Write", "MultiEdit", "NotebookEdit":
             text = string("file_path").map { path in
                 path.split(separator: "/").suffix(2).joined(separator: "/")

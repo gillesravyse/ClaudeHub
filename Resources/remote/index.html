@@ -382,6 +382,8 @@ details.agent-report[open] > summary .preview { display: none; }
 /* After a compaction: the summary Claude Code made, folded away. */
 .compacted-text { white-space: pre-wrap; font-size: 13.5px; line-height: 1.5; color: var(--muted); margin: .5em 0 0; max-height: 50vh; overflow: auto; }
 details.tools > summary.error { color: var(--red); }
+.tool .cmd { display: block; margin: 1px 0 4px; padding: 0; background: none; font-size: 12px; color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .when { font-size: 11.5px; color: var(--muted); padding-left: 20px; margin: 0 0 1.2em; }
 #chat { position: relative; }
 .jump {
@@ -1421,7 +1423,8 @@ function addTool(box, entry) {
     box.appendChild(group);
   }
   group.insertAdjacentHTML('beforeend',
-    `<div class="tool${entry.error ? ' error' : ''}"><b>${esc(entry.tool)}</b> ${esc(entry.text)}</div>`);
+    `<div class="tool${entry.error ? ' error' : ''}"><b>${esc(entry.tool)}</b> ${esc(entry.text)}`
+    + (entry.command ? `<code class="cmd">${esc(entry.command)}</code>` : '') + '</div>');
   group._count += 1;
   if (entry.error) group._errors += 1;
   if (!group._names.includes(entry.tool)) group._names.push(entry.tool);
@@ -1490,7 +1493,8 @@ function renderChrome(data) {
   renderAgents(data.agents);
   // An app not restarted yet sends no draft: then only a refused message
   // shows it, and it stays until this chat sends or another one opens.
-  if (serverCan('clearDraft') || $('#macDraft').dataset.chat !== chat.id) renderMacDraft(data.draft || '');
+  const draft = ownTyping(data.draft) ? '' : (data.draft || '');
+  if (serverCan('clearDraft') || $('#macDraft').dataset.chat !== chat.id) renderMacDraft(draft);
   // Just stopped, and Claude Code gave the message back: into the box.
   if (takeBack?.chat === chat.id && chat.macDraft && serverCan('clearDraft')) {
     if (Date.now() < takeBack.until && !/busy|background/.test(tab.activity)) { takeBack = null; takeMacDraft('use'); }
@@ -1731,6 +1735,9 @@ function duration(seconds) {
   return `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`;
 }
 function addAgent(box, entry) {
+  // "… is waiting on its own background work" comes again and again; the
+  // list under the status line says it once.
+  if (entry.event === 'update' && /waiting on its own background work/.test(entry.text || '')) return;
   const ts = entry.ts ? ` data-ts="${esc(entry.ts)}"` : '';
   const name = (text) => `<b>“${esc(text || 'Agent')}”</b>`;
   if (entry.event === 'report' || entry.event === 'message') {
@@ -2205,6 +2212,15 @@ function recallFrom(up) {
 // box here, with its pictures if it went from here. Too late for that, and
 // Claude stops what it was doing; ↑ then brings the message back.
 let takeBack = null;
+// A message from here is typed into the prompt on the Mac before it goes:
+// for those seconds the prompt holds it, and that is not a draft.
+let inFlight = null;
+function ownTyping(raw) {
+  if (!raw || !inFlight || takeBack || Date.now() > inFlight.until || inFlight.chat !== chat?.id) return false;
+  const typed = sameWords(macText(raw));
+  const sent = sameWords(inFlight.text);
+  return !!typed && (sent.startsWith(typed) || typed.startsWith(sent));
+}
 function stopClaude() {
   if (!chat) return;
   takeBack = { chat: chat.id, until: Date.now() + 8000 };
@@ -2266,10 +2282,12 @@ async function send(force = false, now = false) {
   // Shown at once: sending takes a moment, longer with pictures or in a
   // session that is still starting. Taken back if it does not go.
   const pending = showPending(message, now);
+  inFlight = { chat: chat.id, text: input.value.trim(), until: Date.now() + 30000 };
   try {
     await api('/api/send', { id: chat.id, ...message, force, ...(now ? { now: true } : {}) });
     rememberSent(input.value.trim(), held.items);
     lastSent = { chat: chat.id, text: input.value.trim(), items: settledHeld(), at: Date.now() };
+    inFlight.until = Date.now() + 15000;
     renderMacDraft('');
     recall = -1;
     input.value = '';
@@ -2280,6 +2298,7 @@ async function send(force = false, now = false) {
     setTimeout(tick, 400);
   } catch (error) {
     pending.remove();
+    inFlight = null;
     if (error.data?.code === 'draft') {
       // Not sent: it would be typed in where the caret is on the Mac, in
       // the middle of what is there. The text is shown above the box.

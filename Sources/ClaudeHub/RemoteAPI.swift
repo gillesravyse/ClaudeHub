@@ -325,7 +325,9 @@ enum RemoteAPI {
         // What sits in the prompt on the Mac, typed there or brought back
         // with ↑: out of sight here otherwise, and a message from here would
         // be typed into the middle of it.
-        if manager.activity(of: tab.id) != .needsInput, let draft = manager.draft(in: tab.id) {
+        // Not while a message is being typed in from here: that is no draft.
+        if manager.activity(of: tab.id) != .needsInput, !manager.isRestoring(tab.id),
+           let draft = manager.draft(in: tab.id) {
             result["draft"] = draft
         }
         let from = Int(request.query["from"] ?? "") ?? -1
