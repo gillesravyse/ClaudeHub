@@ -637,12 +637,12 @@ function ago(seconds) {
 }
 
 let toastTimer = null;
-function toast(text) {
+function toast(text, ms = 3200) {
   const el = $('#toast');
   el.textContent = text;
   el.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.hidden = true; }, 3200);
+  toastTimer = setTimeout(() => { el.hidden = true; }, ms);
 }
 
 function authHeaders() {
@@ -1680,8 +1680,16 @@ $('#sudo').addEventListener('click', (event) => { if (event.target.id === 'sudoR
 
 const input = $('#input');
 function autosize() {
+  // Measuring takes the box down to one line for a moment, and Safari kept
+  // the conversation's scroll from that moment: after every key it sat a few
+  // lines short of the bottom, and each refresh pulled it back. So: what was
+  // at the bottom stays at the bottom, and otherwise nothing moves.
+  const box = $('#messages');
+  const top = box.scrollTop;
+  const pinned = box.scrollHeight - top - box.clientHeight < 4;
   input.style.height = 'auto';
   input.style.height = Math.min(input.scrollHeight + 2, window.innerHeight * 0.4) + 'px';
+  box.scrollTop = pinned ? box.scrollHeight : top;
   $('#sendBtn').classList.toggle('ready', !!input.value.trim());
   renderSuggestion();
 }
@@ -1995,7 +2003,7 @@ function renderAttachments() {
     const lead = item.thumb ? `<img src="${esc(item.thumb)}" alt="">`
       : `<span class="kind" aria-hidden="true">${icon(item.kind === 'text' ? 'text' : item.kind === 'image' ? 'image' : 'file')}</span>`;
     const label = item.kind === 'file' ? item.name : key.slice(1, -1);
-    const title = item.kind === 'text' ? 'Tap to put the text itself back in the message' : (item.name || '');
+    const title = item.kind === 'text' ? 'Paste it again, or tap here, to see the text itself' : (item.name || '');
     return `<div class="attachment${item.uploading ? ' uploading' : ''}${item.kind === 'text' ? ' text' : ''}" data-key="${esc(key)}" title="${esc(title)}">
       ${lead}<span>${esc(item.uploading ? 'Uploading…' : label)}</span>
       <button type="button" data-remove="${esc(key)}" aria-label="Remove">${icon('x')}</button></div>`;
@@ -2010,7 +2018,10 @@ $('#attachments').addEventListener('click', (event) => {
   if (!item) return;
   // ✕ takes it out; a tap on a pasted text unfolds it into the message.
   const replacement = remove ? '' : item.kind === 'text' ? item.text : null;
-  if (replacement === null) return;
+  if (replacement !== null) letGo(key, replacement);
+});
+// Out of the message, or, for a pasted text, the text itself in its place.
+function letGo(key, replacement) {
   const at = input.value.indexOf(key);
   if (at >= 0) {
     let end = at + key.length;
@@ -2022,7 +2033,7 @@ $('#attachments').addEventListener('click', (event) => {
   autosize();
   renderAttachments();
   saveDraft();
-});
+}
 
 // A long paste becomes a stand-in, the way Claude Code shows one; a short one
 // stays as text.
@@ -2119,22 +2130,36 @@ input.addEventListener('paste', (event) => {
     event.preventDefault();
     return holdFiles(files);
   }
-  const text = data.getData('text/plain');
+  const text = data.getData('text/plain').replace(/\r\n?/g, '\n');
+  // The same text pasted again shows in full, as in Claude Code.
+  const again = Object.keys(held.items).find((key) =>
+    held.items[key].kind === 'text' && held.items[key].text === text && input.value.includes(key));
+  if (text && again) {
+    event.preventDefault();
+    return letGo(again, text);
+  }
   if (text && ((text.match(/\n/g) || []).length >= 3 || text.length > 800)) {
     event.preventDefault();
-    holdText(text.replace(/\r\n?/g, '\n'));
+    holdText(text);
   }
 });
 
 // Pasting with the message box not focused, say after a click in the
 // conversation: ⌘V still lands in the message. The box takes the focus as
 // the keys go down, before the browser pastes, so the paste above handles it.
+// Typing too, say right after selecting something to copy; the space bar
+// still scrolls.
 const typing = (el) => el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+// While sudo asks for the password, that is where it goes: never a message.
+const typingTarget = () => (!$('#sudo').hidden && $('#sudoPassword')) || input;
 document.addEventListener('keydown', (event) => {
-  if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'v' || event.altKey) return;
+  const paste = (event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'v';
+  const letter = fineKeyboard && !event.metaKey && !event.ctrlKey && !event.altKey && !event.isComposing
+    && event.key.length === 1 && event.key !== ' ';
+  if (!(paste || letter)) return;
   if (!chat || $('#chat').hidden || typing(document.activeElement)) return;
   if ([...document.querySelectorAll('.sheet, .overlay')].some((el) => !el.hidden)) return;
-  input.focus();
+  typingTarget().focus();
 });
 
 // A click in the conversation puts the caret in the message box, the way a
@@ -2146,7 +2171,25 @@ $('#messages').addEventListener('click', (event) => {
   if (!fineKeyboard || !chat) return;
   if (event.target.closest('a, button, summary, input, textarea, select, label, iframe, [data-delete]')) return;
   if (!(window.getSelection()?.isCollapsed ?? true)) return;
-  input.focus({ preventScroll: true });
+  typingTarget().focus({ preventScroll: true });
+});
+
+// Selecting text in the conversation copies it, as Claude Code does in the
+// terminal. With a mouse only: a phone has its own menu for that.
+let copiedSelection = false;
+document.addEventListener('selectionchange', () => { copiedSelection = false; });
+document.addEventListener('mouseup', (event) => {
+  if (!fineKeyboard || !chat || event.button !== 0 || copiedSelection) return;
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed) return;
+  const inside = (node) => !!node && ($('#messages').contains(node) || $('#screenText').contains(node));
+  if (!inside(selection.anchorNode) || !inside(selection.focusNode)) return;
+  const text = selection.toString();
+  if (!text.trim()) return;
+  copiedSelection = true;
+  const copied = () => toast('Copied', 1500);
+  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(copied, () => { copiedSelection = false; });
+  else if (document.execCommand('copy')) copied();
 });
 
 // Dropping files anywhere on the conversation (a laptop).
