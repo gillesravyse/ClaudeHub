@@ -3,7 +3,13 @@ import SwiftUI
 /// Claude → Weekly Tidy…: what the last run found, and what to do with it.
 struct WeeklyTidyView: View {
     @ObservedObject private var tidy = WeeklyTidy.shared
-    @State private var confirmTrash: WeeklyTidy.ProjectResult?
+    @State private var confirmTrash: TrashRequest?
+
+    private struct TrashRequest {
+        let project: WeeklyTidy.ProjectResult
+        let open: Bool
+        var count: Int { open ? WeeklyTidy.shared.unreviewed(in: project).count : project.done.count }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -21,7 +27,8 @@ struct WeeklyTidyView: View {
             Text("Conversations quiet for three days or more are read as a short digest — title, first "
                  + "question, last messages — and judged done or still open by Claude (Sonnet, on the "
                  + "account in use, no tools). Done ones are hidden, not deleted. Pinned and open ones are "
-                 + "left alone.")
+                 + "left alone. Review With Claude checks what looks open against how things are now, "
+                 + "goes through the rest with you, and moves the old chats you agree on to the Trash.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -53,12 +60,16 @@ struct WeeklyTidyView: View {
         .alert("Move these conversations to the Trash?", isPresented: Binding(
             get: { confirmTrash != nil }, set: { if !$0 { confirmTrash = nil } })) {
             Button("Move to Trash", role: .destructive) {
-                if let project = confirmTrash { tidy.trashDone(in: project.path) }
+                if let request = confirmTrash {
+                    if request.open { tidy.trashOpen(in: request.project.path) }
+                    else { tidy.trashDone(in: request.project.path) }
+                }
                 confirmTrash = nil
             }
             Button("Cancel", role: .cancel) { confirmTrash = nil }
         } message: {
-            Text("\(confirmTrash?.done.count ?? 0) conversations in \(confirmTrash?.name ?? ""). "
+            Text("\(confirmTrash?.count ?? 0) conversations in \(confirmTrash?.project.name ?? ""). "
+                 + "Any open in a tab, or with new messages since the tidy, are left alone. "
                  + "They can be restored from the Trash in Finder.")
         }
     }
@@ -85,8 +96,10 @@ struct WeeklyTidyView: View {
                 Text(project.summary).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
             if !project.open.isEmpty {
+                let waiting = tidy.unreviewed(in: project)
+                let running = tidy.reviewsRunning(in: project.path)
                 VStack(alignment: .leading, spacing: 6) {
-                    ForEach(project.open) { session in
+                    ForEach(waiting.prefix(WeeklyTidy.reviewBatch)) { session in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(session.title).font(.callout.weight(.medium))
                             ForEach(session.items, id: \.self) { item in
@@ -95,9 +108,37 @@ struct WeeklyTidyView: View {
                             }
                         }
                     }
+                    if waiting.count > WeeklyTidy.reviewBatch {
+                        Text("and \(waiting.count - WeeklyTidy.reviewBatch) more, for a next review")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    ForEach(running, id: \.id) { review in
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(.secondary)
+                            Text("In review since \(review.started.formatted(date: .omitted, time: .shortened)): "
+                                 + "\(review.chats.count) chats")
+                                .font(.callout).foregroundStyle(.secondary)
+                            Button("Forget") { tidy.cancelReview(review.id) }
+                                .buttonStyle(.link)
+                                .help("For a review session that was closed without an answer: its chats "
+                                      + "go back on the list.")
+                        }
+                    }
                     HStack {
-                        Button("Start a Session With These") { tidy.startSession(for: project.path) }
-                            .help("Opens a new session in this project with the open items typed in, not sent.")
+                        if !waiting.isEmpty {
+                            Button(waiting.count > WeeklyTidy.reviewBatch
+                                   ? "Review the First \(WeeklyTidy.reviewBatch) With Claude"
+                                   : "Review With Claude") { tidy.startReview(for: project.path) }
+                                .help("Opens a session in this project that checks these items against how "
+                                      + "things are now, goes through what is left with you, and, once you "
+                                      + "agree there, moves the old chats to the Trash.")
+                        }
+                        if !waiting.isEmpty {
+                            Button("Move to the Trash…") {
+                                confirmTrash = TrashRequest(project: project, open: true)
+                            }
+                            .help("For when these were dealt with elsewhere.")
+                        }
                         Button("Dismiss") { tidy.dismissOpen(in: project.path) }
                             .help("Take these off the list. The conversations stay as they are.")
                     }
@@ -114,7 +155,9 @@ struct WeeklyTidyView: View {
                                     .buttonStyle(.link)
                             }
                         }
-                        Button("Move These to the Trash…") { confirmTrash = project }
+                        Button("Move These to the Trash…") {
+                            confirmTrash = TrashRequest(project: project, open: false)
+                        }
                             .padding(.top, 4)
                     }
                     .padding(.top, 4)

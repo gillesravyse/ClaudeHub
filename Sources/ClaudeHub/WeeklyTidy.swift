@@ -8,8 +8,14 @@ import UserNotifications
 ///
 /// Done ones are hidden — not deleted; Show Hidden brings them back, and
 /// putting them in the Trash is a separate, confirmed step. What is still open
-/// is gathered per project, ready to start a session with. Nothing is sent to
-/// a session and nothing is deleted on its own.
+/// is gathered per project.
+///
+/// A digest is only what was said, not how things are now, so what looks open
+/// is often done already. Review With Claude takes that further: a session in
+/// the project checks the items against the code and the tools it has, works
+/// through what is left with you, and once you agree there, hands back the
+/// numbers of the old chats that can go. Those go to the Trash, recoverable in
+/// Finder; anything open in a tab or touched since the digest is left alone.
 ///
 /// The reading happens locally; only the digests (title, first question, last
 /// few messages) go to Claude, through the `claude` CLI on the account in use,
@@ -54,17 +60,34 @@ final class WeeklyTidy: ObservableObject {
         let title: String
     }
 
+    /// Open chats handed to a review session, numbered in the order it got
+    /// them, until it answers which of them can go.
+    struct Review: Codable {
+        let id: String
+        let path: String
+        let name: String
+        let started: Date
+        let chats: [String]
+    }
+
+    /// Reviews waiting for their answer, by id.
+    @Published private(set) var reviews: [String: Review] = [:]
+
     /// Quiet for this long before a conversation is looked at: one you
     /// touched this week is not one to judge yet.
     static let quietFor: TimeInterval = 3 * 86_400
     /// Sessions per request, so one call stays a few thousand tokens.
     private static let batch = 30
+    /// Chats per review session: enough to clear a good part of the list in
+    /// one sitting, few enough to go through together.
+    static let reviewBatch = 15
 
     private let defaults = UserDefaults.standard
     private enum Keys {
         static let enabled = "weeklyTidyEnabled"
         static let lastRun = "weeklyTidyLastRun"
         static let reviewed = "weeklyTidyReviewed"
+        static let reviews = "weeklyTidyReviews"
     }
     private weak var store: SessionStore?
     private weak var tabs: TabsModel?
@@ -73,11 +96,18 @@ final class WeeklyTidy: ObservableObject {
     /// judged again only once something new happened in it.
     private var reviewed: [String: Double]
     private let queue = DispatchQueue(label: "ClaudeHub.WeeklyTidy")
+    private var watcher: DispatchSourceFileSystemObject?
+    private var inboxCheck: DispatchWorkItem?
 
     private init() {
         enabled = defaults.bool(forKey: Keys.enabled)
         reviewed = defaults.dictionary(forKey: Keys.reviewed) as? [String: Double] ?? [:]
         report = Self.loadReport()
+        if let data = defaults.data(forKey: Keys.reviews),
+           let saved = try? JSONDecoder().decode([String: Review].self, from: data) {
+            // A review nobody answered within a month is not coming back.
+            reviews = saved.filter { $0.value.started > Date().addingTimeInterval(-30 * 86_400) }
+        }
     }
 
     func attach(store: SessionStore, tabs: TabsModel) {
@@ -88,6 +118,9 @@ final class WeeklyTidy: ObservableObject {
             self?.runIfDue()
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in self?.runIfDue() }
+        watchInbox()
+        // Answered while this app was closed.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.readInbox() }
     }
 
     /// Sunday morning, or the first moment after it this app is open.
@@ -197,6 +230,10 @@ final class WeeklyTidy: ObservableObject {
         let projects = report.projects.filter { !$0.open.isEmpty }.count
         let body = "\(report.hiddenCount) chats hidden as done; \(report.openCount) still open"
             + (projects > 0 ? " in \(projects) project\(projects == 1 ? "" : "s")." : ".")
+        notify(body)
+    }
+
+    private func notify(_ body: String) {
         let content = UNMutableNotificationContent()
         content.title = "Weekly tidy"
         content.body = body
@@ -221,32 +258,244 @@ final class WeeklyTidy: ObservableObject {
     /// The done ones of a project to the Trash (recoverable from there).
     @discardableResult
     func trashDone(in path: String) -> Int {
-        guard let store, let result = report?.projects.first(where: { $0.path == path }) else { return 0 }
-        let ids = Set(result.done.map(\.id))
-        let sessions = store.projects.flatMap(\.sessions).filter { ids.contains($0.id) }
-        let failed = store.delete(sessions)
-        tabs?.closeTabs(forSessionIDs: ids.subtracting(failed.map(\.id)))
-        store.refresh()
-        let failedIDs = Set(failed.map(\.id))
+        guard let result = report?.projects.first(where: { $0.path == path }) else { return 0 }
+        let moved = Set(trash(result.done.map(\.id)).moved)
         removeFromReport { project in
-            if project.path == path { project.done.removeAll { !failedIDs.contains($0.id) } }
+            if project.path == path { project.done.removeAll { moved.contains($0.id) } }
         }
-        return sessions.count - failed.count
+        return moved.count
     }
 
-    /// A new session in the project with its open items typed in, not sent.
-    func startSession(for path: String) {
-        guard let tabs, let result = report?.projects.first(where: { $0.path == path }) else { return }
-        var text = "Openstaande zaken in \(result.name), verzameld uit oudere chats:\n"
-        for session in result.open {
-            text += "\n\(session.title):\n"
-            for item in session.items { text += "- \(item)\n" }
+    /// The open ones of a project to the Trash, for when they were dealt with
+    /// elsewhere. Not the ones a review session has in hand.
+    @discardableResult
+    func trashOpen(in path: String) -> Int {
+        guard let result = report?.projects.first(where: { $0.path == path }) else { return 0 }
+        let moved = Set(trash(unreviewed(in: result).map(\.id)).moved)
+        removeFromReport { project in
+            if project.path == path { project.open.removeAll { moved.contains($0.id) } }
         }
+        return moved.count
+    }
+
+    private struct TrashOutcome {
+        var moved: [String] = []
+        var inTab: [String] = []
+        var changed: [String] = []
+        var failed: [String] = []
+    }
+
+    /// Moves chats to the Trash, but not one open in a tab, nor one with
+    /// something new in it since it was judged: that is not the chat that was
+    /// judged any more.
+    private func trash(_ ids: [String]) -> TrashOutcome {
+        var outcome = TrashOutcome()
+        guard let store else { return outcome }
+        let byID = Dictionary(store.projects.flatMap(\.sessions).map { ($0.id, $0) }) { first, _ in first }
+        var sessions: [ClaudeSession] = []
+        for id in ids {
+            guard let session = byID[id] else { continue }      // gone already
+            if SessionStore.openSessionIDs.contains(id) {
+                outcome.inTab.append(id)
+            } else if let judged = reviewed[id], judged != session.lastActivity.timeIntervalSince1970 {
+                outcome.changed.append(id)
+            } else {
+                sessions.append(session)
+            }
+        }
+        let failed = Set(store.delete(sessions).map(\.id))
+        outcome.moved = sessions.map(\.id).filter { !failed.contains($0) }
+        outcome.failed = sessions.map(\.id).filter { failed.contains($0) }
+        store.refresh()
+        return outcome
+    }
+
+    // MARK: - Review with Claude
+
+    /// The open chats of a project not handed to a review yet, in the order
+    /// the next review takes them.
+    func unreviewed(in project: ProjectResult) -> [OpenSession] {
+        let busy = Set(reviews.values.flatMap(\.chats))
+        return project.open.filter { !busy.contains($0.id) }
+    }
+
+    func reviewsRunning(in path: String) -> [Review] {
+        reviews.values.filter { $0.path == path }.sorted { $0.started < $1.started }
+    }
+
+    /// A new session in the project that checks the next batch of open items,
+    /// goes through what is left with you, and answers which old chats can go.
+    func startReview(for path: String) {
+        guard let tabs, let store, let result = report?.projects.first(where: { $0.path == path }) else { return }
+        let byID = Dictionary(store.projects.flatMap(\.sessions).map { ($0.id, $0) }) { first, _ in first }
+        let waiting = unreviewed(in: result).filter { byID[$0.id] != nil }
+        let batch = Array(waiting.prefix(Self.reviewBatch))
+        guard !batch.isEmpty else { return }
+        let review = Review(id: Self.newReviewID(), path: path, name: result.name, started: Date(),
+                            chats: batch.map(\.id))
+
+        let formatter = DateFormatter()
+        formatter.dateFormat = "d MMM"
+        let inbox = (Self.inbox.path as NSString).abbreviatingWithTildeInPath
+        let more = waiting.count > batch.count ? " (the first \(batch.count) of \(waiting.count))" : ""
+        var text = "Weekly tidy of \(result.name): older chats that still seemed to have something open"
+            + "\(more). The items were read from the transcripts only, so some may be done already.\n"
+        var folders: Set<String> = []
+        for (index, chat) in batch.enumerated() {
+            let session = byID[chat.id]
+            let date = session.map { formatter.string(from: $0.lastActivity) } ?? ""
+            text += "\n\(index + 1). \(chat.title) · \(date) · \(chat.id.prefix(8))\n"
+            for item in chat.items { text += "   - \(item)\n" }
+            if let folder = session?.fileURL.deletingLastPathComponent().path {
+                folders.insert((folder as NSString).abbreviatingWithTildeInPath)
+            }
+        }
+        text += """
+
+            Please:
+            1. Check each item against how things are now (code, git, files, and the tools you have), \
+            without changing anything yet. Then give me a short overview per chat: done, still open or \
+            unclear.
+            2. Go through what is still open with me, one at a time. What we leave for later stays in \
+            this chat.
+            3. Then propose per numbered chat: Trash (nothing in it that is not handled or kept here) or \
+            keep (and why). Ask me before writing anything.
+            4. Once I agree, tell ClaudeHub, with the numbers to the Trash and nothing else:
+               echo '{"trash":[1,2,3]}' > \(inbox)/review-\(review.id).json
+               ClaudeHub moves those chats to the Trash (recoverable in Finder) and answers in a few \
+            seconds in \(inbox)/review-\(review.id).done.
+            Reply in the language the items are written in.
+            """
+        if folders.count == 1, let folder = folders.first {
+            text += "\nA chat's full transcript, if an item needs more context: \(folder)/<the 8 characters>*.jsonl"
+        }
+
+        reviews[review.id] = review
+        saveReviews()
         tabs.openNewSession(cwd: path)
         guard let tab = tabs.activeTab, tab.cwd == path else { return }
         _ = TerminalManager.shared.terminal(for: tab)
-        TerminalManager.shared.typeWhenReady(text.trimmingCharacters(in: .whitespacesAndNewlines), into: tab.id)
+        TerminalManager.shared.submitWhenReady(text, to: tab.id)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// Forgets a review that will not answer; its chats can go to another.
+    func cancelReview(_ id: String) {
+        reviews[id] = nil
+        saveReviews()
+    }
+
+    private static func newReviewID() -> String {
+        String(format: "%08x", UInt32.random(in: .min ... .max))
+    }
+
+    /// Where a review session leaves its answer. Shared by every ClaudeHub on
+    /// this Mac; each one takes only the answers to its own reviews.
+    static var inbox: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/ClaudeHub/tidy")
+    }
+
+    private func watchInbox() {
+        guard watcher == nil else { return }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: Self.inbox, withIntermediateDirectories: true)
+        // Answers from long ago are of no use to anyone.
+        let old = Date().addingTimeInterval(-30 * 86_400)
+        for file in (try? fm.contentsOfDirectory(at: Self.inbox, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        where file.lastPathComponent.hasPrefix("review-") {
+            let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            if let modified, modified < old { try? fm.removeItem(at: file) }
+        }
+        let fd = open(Self.inbox.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
+        source.setEventHandler { [weak self] in
+            // A moment for the writer to finish.
+            self?.inboxCheck?.cancel()
+            let work = DispatchWorkItem { self?.readInbox() }
+            self?.inboxCheck = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+        }
+        source.setCancelHandler { close(fd) }
+        source.resume()
+        watcher = source
+    }
+
+    private func readInbox() {
+        guard !reviews.isEmpty, let files = try? FileManager.default.contentsOfDirectory(
+            at: Self.inbox, includingPropertiesForKeys: nil) else { return }
+        for file in files where file.pathExtension == "json" && file.lastPathComponent.hasPrefix("review-") {
+            let id = String(file.deletingPathExtension().lastPathComponent.dropFirst("review-".count))
+            guard let review = reviews[id], let data = try? Data(contentsOf: file) else { continue }
+            try? FileManager.default.removeItem(at: file)
+            guard let numbers = Self.numbers(in: data) else {
+                answer(review, "ClaudeHub could not read that. Write exactly {\"trash\":[1,2,3]} with the "
+                       + "numbers of the chats that can go, or {\"trash\":[]} to keep them all.")
+                continue
+            }
+            conclude(review, trash: numbers)
+        }
+    }
+
+    /// `{"trash":[1,2,3]}`, numbers or numbers written as text.
+    private static func numbers(in data: Data) -> [Int]? {
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let list = json["trash"] as? [Any] else { return nil }
+        var numbers: [Int] = []
+        for value in list {
+            if let number = value as? Int { numbers.append(number) }
+            else if let text = value as? String, let number = Int(text.trimmingCharacters(in: .whitespaces)) {
+                numbers.append(number)
+            } else { return nil }
+        }
+        return numbers
+    }
+
+    private func conclude(_ review: Review, trash numbers: [Int]) {
+        var picked: [String] = []
+        for number in numbers where review.chats.indices.contains(number - 1) {
+            let id = review.chats[number - 1]
+            if !picked.contains(id) { picked.append(id) }
+        }
+        let unknown = numbers.filter { !review.chats.indices.contains($0 - 1) }
+        let outcome = trash(picked)
+        reviews[review.id] = nil
+        saveReviews()
+        // The whole batch is dealt with: what went is gone, what stays was
+        // looked at together and stays in the sidebar.
+        let batch = Set(review.chats)
+        removeFromReport { project in
+            if project.path == review.path { project.open.removeAll { batch.contains($0.id) } }
+        }
+
+        func numbered(_ ids: [String]) -> String {
+            ids.compactMap { id in review.chats.firstIndex(of: id).map { String($0 + 1) } }
+                .joined(separator: ", ")
+        }
+        var lines = [outcome.moved.isEmpty ? "Nothing was moved to the Trash."
+                                           : "Moved to the Trash: \(numbered(outcome.moved))."]
+        if !outcome.inTab.isEmpty { lines.append("Left alone, open in a tab: \(numbered(outcome.inTab)).") }
+        if !outcome.changed.isEmpty {
+            lines.append("Left alone, new messages since the tidy read it: \(numbered(outcome.changed)).")
+        }
+        if !outcome.failed.isEmpty { lines.append("Could not be moved: \(numbered(outcome.failed)).") }
+        if !unknown.isEmpty {
+            lines.append("No such chat: \(unknown.map(String.init).joined(separator: ", ")).")
+        }
+        lines.append("The other chats stay in the sidebar. Chats in the Trash can be put back from Finder.")
+        answer(review, lines.joined(separator: "\n"))
+
+        let count = outcome.moved.count
+        notify("\(review.name): \(count) old chat\(count == 1 ? "" : "s") moved to the Trash after the review.")
+    }
+
+    private func answer(_ review: Review, _ text: String) {
+        let url = Self.inbox.appendingPathComponent("review-\(review.id).done")
+        try? Data((text + "\n").utf8).write(to: url)
+    }
+
+    private func saveReviews() {
+        if let data = try? JSONEncoder().encode(reviews) { defaults.set(data, forKey: Keys.reviews) }
     }
 
     func dismissOpen(in path: String) {

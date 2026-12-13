@@ -1225,6 +1225,20 @@ final class TerminalManager: NSObject, ObservableObject {
         }
     }
 
+    /// Sends a message to a session once its prompt is there and empty: the
+    /// first message of a session that is still starting.
+    func submitWhenReady(_ text: String, to tabID: String, attemptsLeft: Int = 60) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, attemptsLeft > 0, let view = self.terminals[tabID], !self.deadTabs.contains(tabID)
+            else { return }
+            if Self.promptIsEmpty(Self.visibleText(of: view)) {
+                self.submit(text, to: tabID)
+            } else {
+                self.submitWhenReady(text, to: tabID, attemptsLeft: attemptsLeft - 1)
+            }
+        }
+    }
+
     /// Sends keystrokes as they are: an arrow, Esc, the number of an option.
     @discardableResult
     func press(_ keys: String, in tabID: String) -> Bool {
