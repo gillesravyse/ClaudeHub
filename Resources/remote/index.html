@@ -372,6 +372,26 @@ details.tools[open] > summary::before, details.compacted[open] > summary::before
 .agent-log > div { margin-bottom: .35em; }
 .agent-log:empty { display: none; }
 /* A turn that is done: one line, "Worked for 3m 12s", that opens to the work. */
+/* Text a command put on the Mac's clipboard, to copy here. */
+details.copied { position: relative; margin: 0 0 1.1em; padding-left: 20px; }
+details.copied > summary {
+  list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px; min-width: 0;
+  font-size: 14px; color: var(--muted); user-select: none;
+}
+details.copied > summary::-webkit-details-marker { display: none; }
+details.copied > summary .i { position: absolute; left: 0; top: .3em; width: 15px; height: 15px; color: var(--green); }
+details.copied .label { flex: none; }
+details.copied .preview { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+details.copied[open] .preview { visibility: hidden; }
+details.copied .copy-btn {
+  flex: none; font: inherit; font-size: 13px; font-weight: 600; color: var(--accent); cursor: pointer;
+  background: var(--raised); border: 1px solid var(--line); border-radius: 8px; padding: 3px 10px;
+}
+.copied-text {
+  margin-top: .5em; padding: 10px 12px; border-radius: 10px; background: var(--card);
+  white-space: pre-wrap; overflow-wrap: anywhere; font-size: .94em; line-height: 1.45;
+}
+details.copied.failed > summary .i { color: var(--grey); }
 details.turn-fold { position: relative; margin: 0 0 1.1em; padding-left: 20px; }
 details.turn-fold > summary { list-style: none; cursor: pointer; font-size: 14px; color: var(--muted); padding: 2px 0; user-select: none; }
 details.turn-fold > summary::-webkit-details-marker { display: none; }
@@ -672,6 +692,7 @@ const ICONS = {
   up: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
   down: '<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
+  copy: '<rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   plus: '<path d="M12 5v14"/><path d="M5 12h14"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
@@ -1548,7 +1569,8 @@ const compacted = (entry) => entry.role === 'compacted'
 
 function appendEntries(box, entries) {
   for (const entry of entries) {
-    if (entry.role === 'tool') { addTool(box, entry); continue; }
+    if (entry.role === 'tool') { addTool(box, entry); if (entry.error && entry.id) notCopied(box, entry.id); continue; }
+    if (entry.role === 'copied') { addCopied(box, entry); continue; }
     if (entry.role === 'opened') { addOpened(box, entry); continue; }
     if (entry.role === 'agent') { addAgent(box, entry); continue; }
     const ts = entry.ts ? ` data-ts="${esc(entry.ts)}"` : '';
@@ -1941,7 +1963,7 @@ function renderAgents(list) {
 // it opened. The rest is one tap away. While Claude works, nothing folds.
 let foldSeq = 0;
 let foldMark = '';
-const inView = (el) => el.matches('.agent-card, details.agent-report, .opened, .wake, .turn-fold');
+const inView = (el) => el.matches('.agent-card, details.agent-report, .opened, .copied:not(.failed), .wake, .turn-fold');
 function foldTurns(box, activity) {
   const mark = `${chat?.id}|${box.childElementCount}|${activity}|${box.lastElementChild?.dataset.ts || ''}`;
   if (mark === foldMark) return;
@@ -2061,6 +2083,55 @@ function pathLink(text, link) {
   });
   return anchor;
 }
+
+// Text a command put on the Mac's clipboard, a support answer say: the
+// phone cannot get at that clipboard, so the text itself, to copy here.
+function addCopied(box, entry) {
+  const card = document.createElement('details');
+  card.className = 'copied';
+  card.open = true;
+  if (entry.ts) card.dataset.ts = entry.ts;
+  if (entry.id) card.dataset.id = entry.id;
+  card.innerHTML = `<summary>${icon('copy')}<span class="label">Copied on the Mac</span>`
+    + `<span class="preview">${esc(entry.text.split('\n')[0])}</span>`
+    + `<button type="button" class="copy-btn">Copy</button></summary>`
+    + `<div class="copied-text">${esc(entry.text)}</div>`;
+  box.appendChild(card);
+}
+// The command did not run (refused, say): the text never got there. Folded,
+// as a later try usually carries the same text.
+function notCopied(box, id) {
+  const card = box.querySelector(`.copied[data-id="${CSS.escape(id)}"]`);
+  if (!card) return;
+  card.classList.add('failed');
+  card.open = false;
+  card.querySelector('.label').textContent = 'Not copied on the Mac';
+}
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch { /* not over plain http: the old way */ }
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none';
+  document.body.appendChild(area);
+  area.select();
+  area.setSelectionRange(0, text.length);
+  let done = false;
+  try { done = document.execCommand('copy'); } catch { done = false; }
+  area.remove();
+  return done;
+}
+$('#messages').addEventListener('click', async (event) => {
+  const button = event.target.closest('.copy-btn');
+  if (!button) return;
+  // Not the fold it sits in.
+  event.preventDefault();
+  const text = button.closest('.copied').querySelector('.copied-text').textContent;
+  if (!(await copyText(text))) return toast('Could not copy here. Select the text instead.');
+  button.textContent = 'Copied';
+  clearTimeout(button._reset);
+  button._reset = setTimeout(() => { button.textContent = 'Copy'; }, 1500);
+});
 
 function addOpened(box, entry) {
   const wrap = document.createElement('div');

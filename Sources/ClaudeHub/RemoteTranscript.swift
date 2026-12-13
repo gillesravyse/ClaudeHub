@@ -216,7 +216,9 @@ enum RemoteTranscript {
                     case "image":
                         add("user", "[image]")
                     case "tool_result" where (block["is_error"] as? Bool) == true:
-                        add("tool", clip(resultText(block), 240), ["tool": "Error", "error": true])
+                        // The call it answers: text meant for the clipboard did not get there.
+                        add("tool", clip(resultText(block), 240),
+                            ["tool": "Error", "error": true, "id": block["tool_use_id"] as? String ?? ""])
                     default:
                         break
                     }
@@ -266,6 +268,11 @@ enum RemoteTranscript {
                         extra["command"] = clip(command.components(separatedBy: "\n").first ?? command, 300)
                     }
                     add("tool", detail(of: name, input), extra)
+                    // Text it puts on the Mac's clipboard: a phone cannot get
+                    // at that clipboard, so the text itself, to copy there.
+                    if name == "Bash", let command = input["command"] as? String, let copied = CopiedText.of(command) {
+                        add("copied", copied, ["id": block["id"] as? String ?? ""])
+                    }
                     // What it opened on the Mac, as something the phone can open too.
                     if name == "Bash", let command = input["command"] as? String {
                         let items = OpenedFiles.targets(in: command, cwd: object["cwd"] as? String)
