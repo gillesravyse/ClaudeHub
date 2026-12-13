@@ -1013,9 +1013,10 @@ async function deleteChat({ tab, session, title, activity }) {
     + 'Its transcript goes to the Trash on the Mac, and the chat leaves ClaudeHub.';
   if (!confirm(ask)) return;
   let force = busy;
+  let result;
   for (;;) {
     try {
-      await api('/api/delete', { tab, session, force });
+      result = await api('/api/delete', { tab, session, force });
       break;
     } catch (error) {
       if (error.data?.code === 'working' && !force) {
@@ -1043,7 +1044,8 @@ async function deleteChat({ tab, session, title, activity }) {
   } else {
     renderHome();
   }
-  toast('Moved to the Trash on the Mac');
+  // A chat with nothing written yet has no transcript: only its tab closed.
+  toast(result?.trashed === false ? 'Closed on the Mac' : 'Moved to the Trash on the Mac');
 }
 
 // ---------- Accounts

@@ -547,23 +547,22 @@ enum RemoteAPI {
         let force = body["force"] as? Bool == true
         let manager = TerminalManager.shared
         let openTab = tab(m, body["tab"] as? String)
-        guard let id = (body["session"] as? String) ?? openTab?.sessionID else {
-            // A new chat Claude has not written anything for yet: only its tab.
-            guard let openTab else { return .error("That session is gone.", status: 410) }
-            if !force, let work = manager.workInProgress(of: openTab) {
-                return .error(work, status: 409, extra: ["code": "working", "work": work])
-            }
-            m.tabs.close(openTab.id)
-            return .json(["ok": true])
+        let id = (body["session"] as? String) ?? openTab?.sessionID
+        let session = id.flatMap { id in
+            m.store.projects.lazy.flatMap(\.sessions).first(where: { $0.id == id })
         }
-        guard let session = m.store.projects.lazy.flatMap(\.sessions).first(where: { $0.id == id }) else {
+        // The tabs it is open in. A chat Claude has not written anything for
+        // yet has a tab and no transcript, sometimes with a session id whose
+        // transcript was never written: then the tab is all there is to delete.
+        let tabs = m.tabs.tabs.filter { $0.id == openTab?.id || (id != nil && $0.sessionID == id) }
+        guard session != nil || !tabs.isEmpty else {
             return .error("That session is gone.", status: 410)
         }
-        if !force, let work = m.tabs.tabs.lazy
-            .filter({ $0.sessionID == id }).compactMap(manager.workInProgress(of:)).first {
+        if !force, let work = tabs.lazy.compactMap(manager.workInProgress(of:)).first {
             return .error(work, status: 409, extra: ["code": "working", "work": work])
         }
-        m.tabs.closeTabs(forSessionIDs: [id])
+        for tab in tabs { m.tabs.close(tab.id) }
+        guard let session else { return .json(["ok": true, "trashed": false]) }
         guard m.store.delete([session]).isEmpty else {
             return .error("It could not be moved to the Trash on the Mac.", status: 500)
         }
