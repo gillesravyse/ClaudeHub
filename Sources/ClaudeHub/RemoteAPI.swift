@@ -40,7 +40,7 @@ enum RemoteAPI {
         guard request.path.hasPrefix("/api/") else { return .notFound }
         // Only JSON: a form or a text/plain POST from another page, which
         // needs no permission to send, is refused before it is read.
-        if request.method == "POST", request.path != "/api/upload",
+        if request.method == "POST", !RemoteServer.takesRawBody(request.path),
            !(request.headers["content-type"] ?? "").lowercased().hasPrefix("application/json") {
             return RemoteAccess.isBridge(request) ? .notFound : .error("Expected JSON.", status: 415)
         }
@@ -70,6 +70,7 @@ enum RemoteAPI {
         case ("POST", "/api/push/subscribe"): return subscribe(request)
         case ("POST", "/api/push/unsubscribe"): return unsubscribe(request)
         case ("POST", "/api/upload"): return upload(models, request)
+        case ("POST", "/api/transcribe"): return transcribe(request)
         default: return .notFound
         }
     }
@@ -99,7 +100,8 @@ enum RemoteAPI {
                 // What this build of the server takes. The page is read from
                 // disk on every request, so a newer page can meet an app that
                 // has not been restarted yet, and it asks before it uses these.
-                "features": ["parts", "restart", "paste", "view", "snapshot", "suggest", "delete", "sudo"]]
+                "features": ["parts", "restart", "paste", "view", "snapshot", "suggest", "delete", "sudo"]
+                    + (Dictation.isAvailable ? ["voice"] : [])]
     }
 
     /// Every recent conversation in one list, open in a tab or not: what the
@@ -703,6 +705,30 @@ enum RemoteAPI {
         } catch {
             return .error("Could not save the file on the Mac: \(error.localizedDescription)", status: 500)
         }
+    }
+
+    /// Speech recorded in the web app, as text: written out on this Mac by
+    /// whisper (see `Dictation`), for the page to put in the message box.
+    private static func transcribe(_ request: HTTPRequest) -> HTTPResponse {
+        guard Dictation.isAvailable else {
+            return .error("Dictation needs whisper.cpp and a model on the Mac.", status: 501)
+        }
+        let wav = request.body
+        guard wav.count > 44, Data(wav.prefix(4)) == Data("RIFF".utf8),
+              Data(wav.dropFirst(8).prefix(4)) == Data("WAVE".utf8) else {
+            return .error("That is not a recording.", status: 400)
+        }
+        let prompt = request.headers["x-prompt"].flatMap { $0.removingPercentEncoding } ?? ""
+        var response = HTTPResponse.json([:])
+        response.later = { reply in
+            Dictation.transcribe(wav, language: request.query["lang"], prompt: prompt) { result in
+                switch result {
+                case .success(let text): reply(.json(["text": text]))
+                case .failure(let failure): reply(.error(failure.message, status: 502))
+                }
+            }
+        }
+        return response
     }
 
     /// Letters, digits, dot, dash and underscore; no folders, no hidden files.

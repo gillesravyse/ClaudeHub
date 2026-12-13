@@ -70,6 +70,16 @@ final class RemoteServer {
     private static let maxConnections = 48
     /// A connection that has not sent a whole request by then is not going to.
     private static let requestTimeout: TimeInterval = 30
+    /// An answer that takes a while (a recording written out, a picture of a
+    /// page) gets this long, counted from the start; after it, the
+    /// connection goes, answered or not.
+    private static let answerTimeout: TimeInterval = 240
+
+    /// Requests whose body is a file rather than JSON: they may be large, and
+    /// are not held to the JSON-only rule.
+    static func takesRawBody(_ path: String) -> Bool {
+        path == "/api/upload" || path == "/api/transcribe"
+    }
 
     init(port: UInt16, handler: @escaping Handler) throws {
         guard let port = NWEndpoint.Port(rawValue: port) else {
@@ -111,8 +121,12 @@ final class RemoteServer {
             }
         }
         connection.start(queue: queue)
-        queue.asyncAfter(deadline: .now() + Self.requestTimeout) { connection.cancel() }
-        read(connection, client: client, pending: Pending())
+        let pending = Pending()
+        queue.asyncAfter(deadline: .now() + Self.requestTimeout) {
+            if !pending.complete { connection.cancel() }
+        }
+        queue.asyncAfter(deadline: .now() + Self.answerTimeout) { connection.cancel() }
+        read(connection, client: client, pending: pending)
     }
 
     /// The bytes of one request so far, in one place: passing a `Data` from
@@ -121,6 +135,8 @@ final class RemoteServer {
     private final class Pending {
         var data = Data()
         var reserved = false
+        /// All of it is in: from here on, only the answer is awaited.
+        var complete = false
     }
 
     private func read(_ connection: NWConnection, client: String, pending: Pending) {
@@ -129,6 +145,7 @@ final class RemoteServer {
             if let data { pending.data.append(data) }
             switch Self.parse(pending, client: client) {
             case .complete(let request):
+                pending.complete = true
                 self.handler(request) { response in
                     self.queue.async { self.send(response, on: connection) }
                 }
@@ -201,7 +218,7 @@ final class RemoteServer {
         let path = components?.path ?? target
         let length = Int(headers["content-length"] ?? "0") ?? -1
         guard length >= 0 else { return .invalid }
-        let upload = method == "POST" && path == "/api/upload"
+        let upload = method == "POST" && takesRawBody(path)
         guard length <= (upload ? maxUpload : maxBody) else { return .tooLarge(upload: upload) }
         let bodyStart = end.upperBound
         if !pending.reserved {

@@ -223,6 +223,15 @@ textarea::placeholder { color: var(--muted); }
 .suggest kbd { font: 11px/1 var(--mono); padding: 3px 5px; border-radius: 4px; border: 1px solid var(--line); }
 @media (pointer: coarse) { .suggest kbd { display: none; } }
 .suggest:not([hidden]) + .send { margin-left: 6px; }
+/* Speaking: the mic turns red while it listens, the time beside it. */
+.icon.rec { background: color-mix(in srgb, var(--red) 15%, transparent); color: var(--red); }
+#micBtn:disabled { opacity: .4; background: none; }
+.voice-state { display: flex; align-items: center; gap: 6px; padding-left: 4px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.voice-state .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--red); animation: listening 1.4s ease-in-out infinite; }
+.voice-state .icon { width: 28px; height: 28px; }
+.voice-state .icon .i { width: 16px; height: 16px; }
+@keyframes listening { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .voice-state .dot { animation: none; } }
 .send .i { width: 17px; height: 17px; }
 .send:disabled { opacity: .4; }
 
@@ -515,6 +524,8 @@ body.wide .sheet .plain { display: none; }
       <div class="box-tools">
         <button type="button" class="icon" id="attachBtn" aria-label="Add a photo or file" title="Add a photo or file (or paste, or drop it here)"><i data-icon="clip"></i></button>
         <button type="button" class="icon" id="keysBtn" aria-label="Keys" title="Esc, arrows, Tab"><i data-icon="keyboard"></i></button>
+        <button type="button" class="icon" id="micBtn" hidden aria-label="Speak" title="Speak instead of typing"><i data-icon="mic"></i></button>
+        <span class="voice-state" id="voiceState" hidden></span>
         <button type="button" class="suggest" id="suggestBtn" hidden title="Use Claude's suggestion (Tab or →)">Use suggestion <kbd>Tab</kbd></button>
         <button class="send" id="sendBtn" aria-label="Send"><i data-icon="up"></i></button>
       </div>
@@ -590,6 +601,8 @@ const ICONS = {
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18"/>',
   page: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/>',
   lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  mic: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 10v1a7 7 0 0 1-14 0v-1"/><path d="M12 18v4"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2.5"/>',
 };
 const icon = (name, cls = 'i') => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"`
   + ` stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
@@ -1366,6 +1379,7 @@ function renderChrome(data) {
   chat.suggestion = /^Press up to edit queued/i.test(data.suggestion || '') ? '' : (data.suggestion || '');
   renderSuggestion();
   renderUsage();
+  $('#micBtn').hidden = !(canRecord && serverCan('voice'));
   $('#status').innerHTML = `${dot(tab.activity)}<div class="grow">${text}</div>`
     + (canStart ? `<button class="start" id="startBtn">${tab.activity === 'dead' ? 'Restart' : 'Start'}</button>` : '')
     + (working ? '<button class="stop" id="stopBtn" title="Esc on the Mac">Stop</button>' : '')
@@ -1925,6 +1939,176 @@ async function send(force = false) {
     sending = false;
   }
 }
+
+// ---------- Speaking instead of typing. Recorded here, written out on the
+// Mac by Whisper (the sound goes nowhere else), and put in the message box at
+// the caret, to read over before it goes. The conversation and the message so
+// far go along as a hint, so names and terms come out spelled as they were.
+
+const VOICE_MAX = 5 * 60;   // seconds: the Mac's answer comes within its time
+const AudioCtx = window.AudioContext || window.webkitAudioContext;
+const canRecord = !!(navigator.mediaDevices?.getUserMedia && AudioCtx);
+let voice = null;          // while recording: { context, stream, source, processor, pcm, started, chat, timer }
+let transcribing = false;
+
+function renderVoice() {
+  const button = $('#micBtn'), state = $('#voiceState');
+  button.classList.toggle('rec', !!voice);
+  button.disabled = transcribing;
+  button.innerHTML = icon(voice ? 'stop' : 'mic');
+  button.title = voice ? (fineKeyboard ? 'Done (Return)' : 'Done') : 'Speak instead of typing';
+  button.setAttribute('aria-label', voice ? 'Done speaking' : 'Speak');
+  state.hidden = !voice && !transcribing;
+  if (voice) {
+    state.innerHTML = `<span class="dot" aria-hidden="true"></span><span id="voiceTime">0:00</span>`
+      + `<button type="button" class="icon" id="voiceCancel" aria-label="Cancel" title="${fineKeyboard ? 'Cancel (Esc)' : 'Cancel'}">${icon('x')}</button>`;
+  } else state.textContent = transcribing ? 'Writing it out…' : '';
+}
+
+// The microphone's own samples, kept as 16 kHz, one channel, 16 bits: what
+// Whisper reads. No codec in between, which Safari could not always undo.
+// Each kept sample is the average of the stretch of input it stands for.
+function pcm16k(rate) {
+  const ratio = rate / 16000;
+  const chunks = [];
+  let sum = 0, count = 0, seen = 0, edge = ratio, total = 0;
+  return {
+    push(data) {
+      const chunk = new Int16Array(Math.ceil(data.length / ratio) + 1);
+      let n = 0;
+      for (let i = 0; i < data.length; i += 1) {
+        sum += data[i]; count += 1; seen += 1;
+        if (seen >= edge) {
+          chunk[n] = Math.max(-1, Math.min(1, sum / count)) * 0x7fff;
+          n += 1; sum = 0; count = 0; edge += ratio;
+        }
+      }
+      chunks.push(chunk.subarray(0, n));
+      total += n;
+    },
+    get seconds() { return total / 16000; },
+    wav() {
+      const view = new DataView(new ArrayBuffer(44 + total * 2));
+      const ascii = (at, text) => { for (let i = 0; i < text.length; i += 1) view.setUint8(at + i, text.charCodeAt(i)); };
+      ascii(0, 'RIFF'); view.setUint32(4, 36 + total * 2, true); ascii(8, 'WAVE');
+      ascii(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+      view.setUint32(24, 16000, true); view.setUint32(28, 32000, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+      ascii(36, 'data'); view.setUint32(40, total * 2, true);
+      let at = 44;
+      for (const chunk of chunks) for (const sample of chunk) { view.setInt16(at, sample, true); at += 2; }
+      return new Blob([view.buffer], { type: 'audio/wav' });
+    },
+  };
+}
+
+async function startVoice() {
+  if (voice || transcribing || !chat) return;
+  // Made in the tap itself: Safari only lets sound start from one.
+  const context = new AudioCtx();
+  context.resume?.();
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  } catch (error) {
+    context.close?.();
+    return toast(error.name === 'NotAllowedError'
+      ? 'The microphone is not allowed for this page. The browser\'s site settings can allow it.'
+      : 'There is no microphone to record with.');
+  }
+  const source = context.createMediaStreamSource(stream);
+  const processor = context.createScriptProcessor(4096, 1, 1);
+  const take = { context, stream, source, processor, pcm: pcm16k(context.sampleRate), started: Date.now(), chat: chat.id };
+  processor.onaudioprocess = (event) => { if (voice === take) take.pcm.push(event.inputBuffer.getChannelData(0)); };
+  source.connect(processor);
+  processor.connect(context.destination);   // silent, but it only runs when connected
+  take.timer = setInterval(() => {
+    const seconds = Math.floor((Date.now() - take.started) / 1000);
+    const time = $('#voiceTime');
+    if (time) time.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+    if (seconds >= VOICE_MAX) stopVoice();
+  }, 250);
+  voice = take;
+  renderVoice();
+}
+
+function stopVoice(cancel = false) {
+  if (!voice) return;
+  const take = voice;
+  voice = null;
+  clearInterval(take.timer);
+  take.processor.onaudioprocess = null;
+  take.source.disconnect();
+  take.processor.disconnect();
+  for (const track of take.stream.getTracks()) track.stop();
+  take.context.close?.();
+  renderVoice();
+  if (!cancel) finishVoice(take);
+}
+
+async function finishVoice(take) {
+  if (take.pcm.seconds < 0.4) return toast('Nothing heard. Try again a little closer to the microphone.');
+  transcribing = true;
+  renderVoice();
+  try {
+    const response = await fetch(`/api/transcribe?lang=${encodeURIComponent((navigator.language || '').slice(0, 2).toLowerCase())}`, {
+      method: 'POST',
+      headers: { ...authHeaders(), 'Content-Type': 'audio/wav', 'X-Prompt': encodeURIComponent(voiceHint(take.chat)) },
+      body: take.pcm.wav(),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || `Could not write it out (${response.status})`);
+    const text = (data.text || '').trim();
+    if (!text) toast('Nothing heard. Try again a little closer to the microphone.');
+    else if (chat?.id === take.chat) {
+      insertAtCaret(text);
+      saveDraft();
+      if (fineKeyboard) input.focus();
+    } else {
+      // Another conversation by now: it waits in the draft of the one it was for.
+      const key = 'claudehub-draft:' + take.chat;
+      const draft = localStorage.getItem(key);
+      localStorage.setItem(key, draft ? `${draft.trimEnd()} ${text}` : text);
+    }
+  } catch (error) {
+    toast(error.message || 'Could not write it out.');
+  } finally {
+    transcribing = false;
+    renderVoice();
+  }
+}
+
+// What came before, for Whisper to go on: the conversation's name, the last
+// things said, the names in this ClaudeHub (its projects and accounts), and
+// the message up to the caret.
+function voiceHint(id) {
+  const names = new Set(['ClaudeHub', 'Claude Code']);
+  for (const session of state?.sessions || []) if (session.project) names.add(session.project);
+  for (const account of state?.accounts || []) if (account.label) names.add(account.label);
+  const parts = [];
+  if (chat?.id === id) {
+    parts.push($('#chatTitle').textContent, ($('#chatSub').textContent || '').split(' · ')[0]);
+    const said = [...$('#messages').querySelectorAll('.msg')].slice(-3).map((el) => el.textContent).join(' ');
+    parts.push(said.replace(/\s+/g, ' ').slice(-200));
+  }
+  // The names last but one: whisper minds the end of what it is given most.
+  parts.push([...names].join(', ').slice(0, 200));
+  if (chat?.id === id) {
+    parts.push(input.value.slice(0, input.selectionStart ?? input.value.length).replace(HELD_PATTERN, ' ').slice(-120));
+  }
+  return parts.map((part) => part.trim()).filter(Boolean).join('. ').replace(/\s+/g, ' ');
+}
+
+$('#micBtn').addEventListener('click', () => (voice ? stopVoice() : startVoice()));
+$('#voiceState').addEventListener('click', (event) => { if (event.target.closest('#voiceCancel')) stopVoice(true); });
+// While it listens, Return is done and Esc throws it away, wherever the focus is.
+document.addEventListener('keydown', (event) => {
+  if (!voice || event.isComposing) return;
+  if (event.key === 'Escape') stopVoice(true);
+  else if (event.key === 'Enter' && !event.shiftKey) stopVoice();
+  else return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}, true);
 
 // ---------- Restarting: what ⌃C and ↻ do on the Mac, which also moves the
 // session to the account picked now
