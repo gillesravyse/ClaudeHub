@@ -137,7 +137,16 @@ enum RemoteTranscript {
                 switch block["type"] as? String {
                 case "text":
                     let text = (block["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !text.isEmpty { add("assistant", text) }
+                    guard !text.isEmpty else { break }
+                    // A page, picture or PDF it names: tappable on the phone,
+                    // as if it had opened it.
+                    let mentions = OpenedFiles.mentioned(in: text, cwd: object["cwd"] as? String)
+                    if let session, !mentions.isEmpty { OpenedFiles.note(mentions.map(\.item), session: session) }
+                    add("assistant", text, mentions.isEmpty ? [:] : ["links": mentions.map { mention -> [String: Any] in
+                        var link = mention.item.json
+                        link["text"] = mention.written
+                        return link
+                    }])
                 case "tool_use":
                     let name = block["name"] as? String ?? "Tool"
                     let input = block["input"] as? [String: Any] ?? [:]

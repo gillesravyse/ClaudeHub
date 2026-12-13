@@ -223,6 +223,47 @@ enum OpenedFiles {
         return url.standardizedFileURL.path
     }
 
+    // MARK: - Paths Claude writes
+
+    /// A page, a picture or a PDF named in what Claude writes, with the words
+    /// it used for it.
+    struct Mention {
+        let written: String
+        let item: Item
+    }
+
+    /// The pages, pictures and PDFs Claude names in what it writes:
+    /// `/Users/…/index.html`, `~/Desktop/a.png`, or `docs/report.pdf` from the
+    /// session's folder. Only files that are there now, and only paths with a
+    /// slash: a bare `index.html` is too often a name in passing.
+    static func mentioned(in text: String, cwd: String?) -> [Mention] {
+        guard text.contains("/") else { return [] }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        var seen = Set<String>()
+        var found: [Mention] = []
+        for match in mentionPattern.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+            guard found.count < 24, let range = Range(match.range(at: 1), in: text) else { continue }
+            let written = String(text[range])
+            guard written.count <= 1024, seen.insert(written).inserted else { continue }
+            let path: String
+            if written.hasPrefix("~/") { path = home + written.dropFirst() }
+            else if written.hasPrefix("/") { path = URL(fileURLWithPath: written).standardizedFileURL.path }
+            else if let cwd { path = absolute(written, from: cwd) }
+            else { continue }
+            let named = item(for: path)
+            guard ["image", "html", "pdf"].contains(named.kind) else { continue }
+            found.append(Mention(written: written, item: named))
+        }
+        return found
+    }
+
+    /// A path ending in a page, picture or PDF extension, not the tail of a
+    /// longer word or address: `https://x.be/a/b.png` is a web link, and
+    /// none of it is taken for a path.
+    private static let mentionPattern = try! NSRegularExpression(
+        pattern: #"(?<![\w/.~@%+:-])((?:~/|/|\.{1,2}/)?[\w.@%+~-]+(?:/[\w.@%+~,-]+)+\.(?:html?|xhtml|png|jpe?g|gif|webp|avif|bmp|tiff?|heic|heif|pdf))(?![\w/-])"#,
+        options: [.caseInsensitive])
+
     // MARK: - What each one is
 
     static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "tiff", "tif", "avif"]
@@ -282,14 +323,27 @@ enum OpenedFiles {
               scanned[session] != size.uint64Value,
               let data = try? Data(contentsOf: transcript, options: .mappedIfSafe) else { return false }
         let mark = Data(#""name":"Bash""#.utf8)
+        // A path Claude wrote names the file, so only lines holding that name
+        // are read for one; the rest of a long transcript is passed over.
+        let said = Data(#""type":"assistant""#.utf8)
+        let name = Data((target as NSString).lastPathComponent.utf8)
         var found: [Item] = []
-        for line in data.split(separator: 0x0A) where line.range(of: mark) != nil {
+        for line in data.split(separator: 0x0A)
+        where line.range(of: mark) != nil || (line.range(of: said) != nil && line.range(of: name) != nil) {
             guard let object = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
                   let message = object["message"] as? [String: Any],
                   let blocks = message["content"] as? [[String: Any]] else { continue }
-            for block in blocks where block["type"] as? String == "tool_use" && block["name"] as? String == "Bash" {
-                guard let command = (block["input"] as? [String: Any])?["command"] as? String else { continue }
-                found += targets(in: command, cwd: object["cwd"] as? String).map(item(for:))
+            let cwd = object["cwd"] as? String
+            for block in blocks {
+                switch block["type"] as? String {
+                case "tool_use" where block["name"] as? String == "Bash":
+                    guard let command = (block["input"] as? [String: Any])?["command"] as? String else { continue }
+                    found += targets(in: command, cwd: cwd).map(item(for:))
+                case "text" where object["type"] as? String == "assistant":
+                    found += mentioned(in: block["text"] as? String ?? "", cwd: cwd).map(\.item)
+                default:
+                    break
+                }
             }
         }
         note(found, session: session)

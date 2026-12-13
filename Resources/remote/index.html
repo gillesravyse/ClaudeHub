@@ -160,6 +160,8 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; white-space: nowrap; overflow
 .msg.assistant ul > li::before { content: "–"; position: absolute; left: -1.1em; color: var(--muted); }
 .msg.assistant li { margin: .35em 0; }
 .msg.assistant a { color: var(--blue); }
+.msg.assistant a.path-link { text-decoration: none; cursor: pointer; }
+@media (hover: hover) { .msg.assistant a.path-link:hover { text-decoration: underline; } }
 code { font-family: var(--mono); font-size: .88em; background: var(--code-bg); padding: .1em .35em; border-radius: 5px; }
 pre {
   font-family: var(--mono); font-size: 12.5px; line-height: 1.4; background: var(--code-bg);
@@ -1402,6 +1404,7 @@ function appendEntries(box, entries) {
     else if (entry.role === 'assistant') html = `<div class="msg assistant"${ts}>${markdown(entry.text)}</div>`;
     else html = `<div class="note"${ts}>${esc(entry.text)}</div>`;
     box.insertAdjacentHTML('beforeend', html);
+    if (entry.role === 'assistant' && entry.links?.length) linkPaths(box.lastElementChild, entry.links);
   }
   // Keep the page light on a long session.
   while (box.childElementCount > 400) box.firstElementChild.remove();
@@ -1579,6 +1582,52 @@ const OPENED = {
   web: { icon: 'link', act: 'Open' },
   localhost: { icon: 'globe', act: 'Take a picture' },
 };
+
+// A page, picture or PDF that Claude names in its answer: the path itself is
+// the link, and opens the way a card for something it opened does.
+function linkPaths(message, links) {
+  const byText = new Map(links.map((link) => [link.text, link]));
+  // Longest first, so a full path wins over a shorter one inside it.
+  const pattern = new RegExp([...byText.keys()].sort((a, b) => b.length - a.length)
+    .map((text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
+  const walker = document.createTreeWalker(message, NodeFilter.SHOW_TEXT);
+  const found = [];
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    // Not inside a code block (a command, not a mention) or another link.
+    if (!node.parentElement.closest('pre, a') && node.data.search(pattern) >= 0) found.push(node);
+  }
+  for (const node of found) {
+    const text = node.data;
+    const parts = document.createDocumentFragment();
+    let at = 0;
+    for (const match of text.matchAll(pattern)) {
+      parts.append(text.slice(at, match.index), pathLink(match[0], byText.get(match[0])));
+      at = match.index + match[0].length;
+    }
+    parts.append(text.slice(at));
+    node.replaceWith(parts);
+  }
+}
+
+function pathLink(text, link) {
+  const anchor = document.createElement('a');
+  anchor.className = 'path-link';
+  anchor.href = '#';
+  anchor.textContent = text;
+  anchor.title = link.kind === 'pdf' ? `Open ${link.name}` : `View ${link.name}`;
+  anchor.addEventListener('click', async (event) => {
+    event.preventDefault();
+    if (link.kind !== 'pdf') return openViewer(link.kind === 'image' ? 'image' : 'page', link.name, viewUrl(link.target));
+    // A PDF goes to the phone's own viewer: open the tab now, while the tap still allows it.
+    const tab = window.open('', '_blank');
+    try {
+      const url = await viewUrl(link.target);
+      if (tab) tab.location = url; else toast('Tap it again to open it.');
+    } catch (error) { tab?.close(); if (error.status !== 401) toast(error.message); }
+  });
+  return anchor;
+}
 
 function addOpened(box, entry) {
   const wrap = document.createElement('div');
