@@ -283,6 +283,7 @@ final class WeeklyTidy: ObservableObject {
         var inTab: [String] = []
         var changed: [String] = []
         var failed: [String] = []
+        var gone: [String] = []
     }
 
     /// Moves chats to the Trash, but not one open in a tab, nor one with
@@ -294,7 +295,7 @@ final class WeeklyTidy: ObservableObject {
         let byID = Dictionary(store.projects.flatMap(\.sessions).map { ($0.id, $0) }) { first, _ in first }
         var sessions: [ClaudeSession] = []
         for id in ids {
-            guard let session = byID[id] else { continue }      // gone already
+            guard let session = byID[id] else { outcome.gone.append(id); continue }
             if SessionStore.openSessionIDs.contains(id) {
                 outcome.inTab.append(id)
             } else if let judged = reviewed[id], judged != session.lastActivity.timeIntervalSince1970 {
@@ -424,6 +425,11 @@ final class WeeklyTidy: ObservableObject {
     private func readInbox() {
         guard !reviews.isEmpty, let files = try? FileManager.default.contentsOfDirectory(
             at: Self.inbox, includingPropertiesForKeys: nil) else { return }
+        // Just started, and the sidebar not read yet: every chat would look gone.
+        guard let store, !store.projects.isEmpty else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.readInbox() }
+            return
+        }
         for file in files where file.pathExtension == "json" && file.lastPathComponent.hasPrefix("review-") {
             let id = String(file.deletingPathExtension().lastPathComponent.dropFirst("review-".count))
             guard let review = reviews[id], let data = try? Data(contentsOf: file) else { continue }
@@ -479,6 +485,7 @@ final class WeeklyTidy: ObservableObject {
             lines.append("Left alone, new messages since the tidy read it: \(numbered(outcome.changed)).")
         }
         if !outcome.failed.isEmpty { lines.append("Could not be moved: \(numbered(outcome.failed)).") }
+        if !outcome.gone.isEmpty { lines.append("Already gone: \(numbered(outcome.gone)).") }
         if !unknown.isEmpty {
             lines.append("No such chat: \(unknown.map(String.init).joined(separator: ", ")).")
         }
