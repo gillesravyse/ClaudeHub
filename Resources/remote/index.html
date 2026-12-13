@@ -637,12 +637,12 @@ function ago(seconds) {
 }
 
 let toastTimer = null;
-function toast(text, ms = 3200) {
+function toast(text) {
   const el = $('#toast');
   el.textContent = text;
   el.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.hidden = true; }, ms);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 3200);
 }
 
 function authHeaders() {
@@ -2187,9 +2187,9 @@ document.addEventListener('mouseup', (event) => {
   const text = selection.toString();
   if (!text.trim()) return;
   copiedSelection = true;
-  const copied = () => toast('Copied', 1500);
-  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(copied, () => { copiedSelection = false; });
-  else if (document.execCommand('copy')) copied();
+  // Quietly: the selection shows what was taken.
+  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).catch(() => { copiedSelection = false; });
+  else document.execCommand('copy');
 });
 
 // Dropping files anywhere on the conversation (a laptop).
