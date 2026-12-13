@@ -1184,6 +1184,7 @@ $('#accountList').addEventListener('click', async (event) => {
 // ---------- One conversation
 
 function openChat(id) {
+  saveScroll();
   chat = { id, next: -1, first: true };
   $('#messages').innerHTML = '';
   $('#chatTitle').textContent = '';
@@ -1212,6 +1213,7 @@ function openChat(id) {
 }
 
 function leaveChat() {
+  saveScroll();
   chat = null;
   sessionStorage.removeItem('claudehub-open');
   $('#screen').hidden = true;
@@ -1253,7 +1255,8 @@ async function pollChat() {
   }
   renderChrome(data);
   renderSudo(data.tab);
-  if (chat.first || nearBottom) box.scrollTop = box.scrollHeight;
+  if (chat.first) restoreScroll(box);
+  else if (nearBottom) box.scrollTop = box.scrollHeight;
   chat.first = false;
 }
 
@@ -1297,6 +1300,7 @@ function addTool(box, entry) {
   if (!group || group.tagName !== 'DETAILS') {
     group = document.createElement('details');
     group.className = 'tools';
+    if (entry.ts) group.dataset.ts = entry.ts;
     group.innerHTML = '<summary></summary>';
     group._names = [];
     group._count = 0;
@@ -1320,14 +1324,15 @@ function appendEntries(box, entries) {
   for (const entry of entries) {
     if (entry.role === 'tool') { addTool(box, entry); continue; }
     if (entry.role === 'opened') { addOpened(box, entry); continue; }
-    if (entry.role === 'user' && entry.text === '[image]') { box.insertAdjacentHTML('beforeend', `<div class="sent-image">${icon('image')}Image</div>`); continue; }
+    const ts = entry.ts ? ` data-ts="${esc(entry.ts)}"` : '';
+    if (entry.role === 'user' && entry.text === '[image]') { box.insertAdjacentHTML('beforeend', `<div class="sent-image"${ts}>${icon('image')}Image</div>`); continue; }
     let html = '';
     if (entry.role === 'user') {
-      html = `<div class="msg user"><div class="bubble">${esc(entry.text)}</div></div>`
+      html = `<div class="msg user"${ts}><div class="bubble">${esc(entry.text)}</div></div>`
         + (entry.ts ? `<div class="when">${esc(clock(entry.ts))}</div>` : '');
     }
-    else if (entry.role === 'assistant') html = `<div class="msg assistant">${markdown(entry.text)}</div>`;
-    else html = `<div class="note">${esc(entry.text)}</div>`;
+    else if (entry.role === 'assistant') html = `<div class="msg assistant"${ts}>${markdown(entry.text)}</div>`;
+    else html = `<div class="note"${ts}>${esc(entry.text)}</div>`;
     box.insertAdjacentHTML('beforeend', html);
   }
   // Keep the page light on a long session.
@@ -1412,10 +1417,56 @@ $('#keysBtn').addEventListener('click', () => {
   $('#keysBtn').classList.toggle('on', !keys.hidden);
 });
 
+let scrollSave = 0;
 $('#messages').addEventListener('scroll', () => {
   const box = $('#messages');
   $('#jump').hidden = box.scrollHeight - box.scrollTop - box.clientHeight < 400;
+  clearTimeout(scrollSave);
+  scrollSave = setTimeout(saveScroll, 300);
 });
+
+// Where you were in each conversation, as on the Mac: back in it, you are
+// where you left it. Kept as the message at the top of the view and how far
+// into it, which new messages below do not move; at the bottom is kept as
+// nothing, so it opens on the newest, as always.
+const SCROLL_KEY = 'claudehub-scroll';
+function scrollMarks() {
+  try { return JSON.parse(localStorage.getItem(SCROLL_KEY) || '{}') || {}; } catch { return {}; }
+}
+function saveScroll() {
+  if (!chat || chat.first || $('#chat').hidden) return;
+  const box = $('#messages');
+  if (!box.clientHeight) return;
+  let mark = null;
+  if (box.scrollHeight - box.scrollTop - box.clientHeight > 40) {
+    const top = box.getBoundingClientRect().top;
+    const marked = [...box.querySelectorAll(':scope > [data-ts]')];
+    const el = marked.find((item) => item.getBoundingClientRect().bottom > top);
+    if (!el) return;
+    mark = {
+      ts: el.dataset.ts,
+      nth: marked.filter((item) => item.dataset.ts === el.dataset.ts).indexOf(el),
+      offset: el.getBoundingClientRect().top - top,
+    };
+  }
+  const marks = scrollMarks();
+  delete marks[chat.id];
+  if (mark) marks[chat.id] = mark;
+  // The last fifty conversations are plenty.
+  const ids = Object.keys(marks);
+  for (const id of ids.slice(0, Math.max(0, ids.length - 50))) delete marks[id];
+  try { localStorage.setItem(SCROLL_KEY, JSON.stringify(marks)); } catch { /* full */ }
+}
+function restoreScroll(box) {
+  box.scrollTop = box.scrollHeight;
+  const mark = scrollMarks()[chat.id];
+  if (!mark) return;
+  const same = [...box.querySelectorAll(':scope > [data-ts]')].filter((item) => item.dataset.ts === mark.ts);
+  const el = same[Math.min(mark.nth, same.length - 1)];
+  // So far back that it is no longer loaded: the oldest that is.
+  if (!el) { box.scrollTop = 0; return; }
+  box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - mark.offset;
+}
 $('#jump').addEventListener('click', () => {
   const box = $('#messages');
   box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
@@ -1463,6 +1514,7 @@ const OPENED = {
 function addOpened(box, entry) {
   const wrap = document.createElement('div');
   wrap.className = 'opened';
+  if (entry.ts) wrap.dataset.ts = entry.ts;
   for (const item of entry.items || []) wrap.appendChild(openedCard(item));
   box.appendChild(wrap);
 }
@@ -1724,7 +1776,7 @@ input.addEventListener('input', () => {
 });
 // Typing saves as it goes; leaving the page saves once more, whatever put
 // the text there.
-window.addEventListener('pagehide', () => saveDraft());
+window.addEventListener('pagehide', () => { saveDraft(); saveScroll(); });
 function saveDraft() {
   if (!chat) return;
   if (input.value) localStorage.setItem('claudehub-draft:' + chat.id, input.value);
