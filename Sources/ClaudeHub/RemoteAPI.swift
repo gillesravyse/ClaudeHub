@@ -100,7 +100,8 @@ enum RemoteAPI {
                 // What this build of the server takes. The page is read from
                 // disk on every request, so a newer page can meet an app that
                 // has not been restarted yet, and it asks before it uses these.
-                "features": ["parts", "restart", "paste", "view", "snapshot", "suggest", "delete", "sudo", "sendNow"]
+                "features": ["parts", "restart", "paste", "view", "snapshot", "suggest", "delete", "sudo", "sendNow",
+                             "clearDraft"]
                     + (Dictation.isAvailable ? ["voice"] : [])]
     }
 
@@ -321,6 +322,12 @@ enum RemoteAPI {
             result["options"] = options(in: screen)
         }
         if let suggestion = manager.suggestion(in: tab.id) { result["suggestion"] = suggestion }
+        // What sits in the prompt on the Mac, typed there or brought back
+        // with ↑: out of sight here otherwise, and a message from here would
+        // be typed into the middle of it.
+        if manager.activity(of: tab.id) != .needsInput, let draft = manager.draft(in: tab.id) {
+            result["draft"] = draft
+        }
         let from = Int(request.query["from"] ?? "") ?? -1
         if tab.isConversation, let session = tab.sessionID,
            let url = m.remote.transcriptURL(for: session) {
@@ -468,6 +475,7 @@ enum RemoteAPI {
         guard let tab = tab(m, body["id"] as? String) else {
             return .error("This session is no longer open on the Mac.", status: 410)
         }
+        if body["key"] as? String == "clear-draft" { return clearDraft(tab.id) }
         guard let name = body["key"] as? String, let sequence = keys[name] else {
             return .error("Unknown key.", status: 400)
         }
@@ -479,6 +487,35 @@ enum RemoteAPI {
             return .error("This session is not running.", status: 409)
         }
         return .json(["ok": true])
+    }
+
+    /// Empties the prompt on the Mac, whatever is in it and wherever its
+    /// caret is: one Ctrl-C, which Claude Code takes as "clear the input" and
+    /// keeps in its history. Only while Claude waits for you: while it works
+    /// the same key stops it, and on an empty prompt two in a row quit, so it
+    /// is sent once and only over text that is there.
+    private static func clearDraft(_ tabID: String) -> HTTPResponse {
+        let manager = TerminalManager.shared
+        guard manager.draft(in: tabID) != nil else { return .json(["ok": true, "cleared": true]) }
+        switch manager.activity(of: tabID) {
+        case .idle, .finished:
+            break
+        case .busy, .background:
+            return .error("Claude is working. Clear it once it is done, or on the Mac.", status: 409)
+        default:
+            return .error("This session is not waiting for a message.", status: 409)
+        }
+        guard manager.press("\u{03}", in: tabID) else {
+            return .error("This session is not running.", status: 409)
+        }
+        // The prompt redraws a moment later; the answer says whether it did.
+        var response = HTTPResponse.json([:])
+        response.later = { reply in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                reply(.json(["ok": true, "cleared": manager.draft(in: tabID) == nil]))
+            }
+        }
+        return response
     }
 
     // MARK: - Opening and starting

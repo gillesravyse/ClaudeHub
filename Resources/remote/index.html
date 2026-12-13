@@ -187,6 +187,17 @@ pre code { background: none; padding: 0; font-size: inherit; }
 }
 .option b { color: var(--muted); margin-right: 6px; }
 .option.cancel { color: var(--muted); }
+/* Text in the prompt on the Mac that was not sent */
+.mac-draft {
+  margin: 0 10px 8px; padding: 12px; border-radius: 14px; background: var(--card); flex: none;
+  border: 1px solid color-mix(in srgb, var(--orange) 45%, var(--line));
+}
+.mac-draft h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.mac-draft .text {
+  white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; max-height: 5.6em; overflow: auto; margin-bottom: 10px;
+}
+.mac-draft .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.mac-draft button { padding: 7px 12px; border-radius: 9px; background: var(--raised); border: 1px solid var(--line); font-size: 14px; }
 
 .status { display: flex; align-items: center; gap: 8px; padding: 4px 24px 6px; font-size: 13px; color: var(--muted); flex: none; min-height: 30px; }
 .status .grow { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -378,7 +389,7 @@ details.tools > summary.error { color: var(--red); }
 @media (min-width: 760px) {
   #messages, .question, .keys, .composer { padding-left: max(14px, calc((100% - var(--col)) / 2)); padding-right: max(14px, calc((100% - var(--col)) / 2)); }
   .status { padding-left: calc(max(14px, (100% - var(--col)) / 2) + 14px); padding-right: max(14px, calc((100% - var(--col)) / 2)); }
-  .question, .slash { margin-left: max(10px, calc((100% - var(--col)) / 2)); margin-right: max(10px, calc((100% - var(--col)) / 2)); padding: 12px; }
+  .question, .slash, .mac-draft { margin-left: max(10px, calc((100% - var(--col)) / 2)); margin-right: max(10px, calc((100% - var(--col)) / 2)); padding: 12px; }
   .slash { padding: 0; }
 }
 
@@ -512,6 +523,7 @@ body.wide .sheet .plain { display: none; }
   <div class="sudo" id="sudo" hidden></div>
   <div class="question" id="question" hidden></div>
   <div class="status" id="status"></div>
+  <div class="mac-draft" id="macDraft" hidden></div>
   <div class="keys" id="keys" hidden>
     <button data-key="esc">Esc</button>
     <button data-key="up">&uarr;</button>
@@ -1429,6 +1441,14 @@ function renderChrome(data) {
   // way as a suggestion, but it is not one.
   chat.suggestion = /^Press up to edit queued/i.test(data.suggestion || '') ? '' : (data.suggestion || '');
   renderSuggestion();
+  // An app not restarted yet sends no draft: then only a refused message
+  // shows it, and it stays until this chat sends or another one opens.
+  if (serverCan('clearDraft') || $('#macDraft').dataset.chat !== chat.id) renderMacDraft(data.draft || '');
+  if (announceMode) {
+    announceMode = false;
+    const mode = (data.screen || '').match(/(?:⏵⏵|⏸)\s*([^()\n·]+?)\s+on\b/);
+    toast(mode ? `${mode[1]} on` : 'Default mode');
+  }
   renderUsage();
   $('#micBtn').hidden = !(canRecord && serverCan('voice'));
   $('#status').innerHTML = `${dot(tab.activity)}<div class="grow">${text}</div>`
@@ -1479,10 +1499,69 @@ $('#question').addEventListener('click', (event) => {
   const button = event.target.closest('[data-key]');
   if (button) press(button.dataset.key);
 });
+// The keys go to the Mac only while it shows something to choose from, which
+// is shown above as it changes. Otherwise they work on what is in view here:
+// the prompt on the Mac is out of sight, and ↑ there brings back an old
+// message nobody sees, for the next one sent from here to land inside it.
+let announceMode = false;
+function useKey(key) {
+  const working = chat && (chat.activity === 'busy' || chat.activity === 'background');
+  if (chat?.activity === 'needsInput') return press(key);
+  switch (key) {
+    case 'shift-tab': announceMode = true; return press(key);   // Claude Code's mode
+    case 'esc': if (working) press('esc'); return;                // stop, as the button does
+    case 'up': case 'down': input.focus(); recallFrom(key === 'up'); return;
+    case 'left': case 'right': return moveCaret(key === 'left' ? -1 : 1);
+    case 'enter': return send();
+    case 'tab': takeSuggestion(); return;
+  }
+}
+function moveCaret(step) {
+  input.focus();
+  const from = step < 0 ? input.selectionStart : input.selectionEnd;
+  const at = Math.max(0, Math.min(input.value.length, from + step));
+  input.setSelectionRange(at, at);
+}
+// A tap on a key leaves the box focused: on a phone the keyboard stays up,
+// and nothing under the finger moves while it closes.
+for (const row of [$('#keys'), $('#keysBtn')]) row.addEventListener('mousedown', (event) => event.preventDefault());
 $('#keys').addEventListener('click', (event) => {
   const button = event.target.closest('[data-key]');
-  if (button) press(button.dataset.key);
+  if (button) useKey(button.dataset.key);
 });
+
+// Text in the prompt on the Mac that was not sent: shown, so it is not
+// found later inside a message from here, and taken over or cleared.
+const macText = (text) => String(text || '').replace(/\x1b\r/g, '\n');
+function renderMacDraft(raw) {
+  const text = macText(raw);
+  const box = $('#macDraft');
+  if (chat) { chat.macDraft = text; box.dataset.chat = chat.id; }
+  const html = !text ? '' : `<h3>In the prompt on the Mac, not sent</h3><div class="text">${esc(text)}</div>`
+    + (serverCan('clearDraft')
+      ? '<div class="actions"><button data-draft="use">Use it here</button><button data-draft="clear">Clear it</button></div>'
+      : '<div class="actions">Clear it on the Mac first.</div>');
+  if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
+  box.hidden = !text;
+}
+$('#macDraft').addEventListener('click', async (event) => {
+  const what = event.target.closest('[data-draft]')?.dataset.draft;
+  if (!what || !chat) return;
+  const text = chat.macDraft;
+  try {
+    const { cleared } = await api('/api/key', { id: chat.id, key: 'clear-draft' });
+    if (!cleared) return toast('It is still there. Clear it on the Mac.');
+    if (what === 'use' && text) {
+      input.value = input.value.trim() ? `${text}\n${input.value}` : text;
+      autosize();
+      saveDraft();
+      input.focus();
+    }
+    renderMacDraft('');
+    setTimeout(tick, 300);
+  } catch (error) { if (error.status !== 401) toast(error.message); }
+});
+
 $('#keysBtn').addEventListener('click', () => {
   const keys = $('#keys');
   keys.hidden = !keys.hidden;
@@ -2021,6 +2100,7 @@ async function send(force = false, now = false) {
     // Not when the transcript already had it back while this was on its way.
     if (chat === sentIn && (chat.userSeen || 0) === seen) showPending(message, now);
     if (!Object.keys(held.items).length) rememberSent(input.value.trim());
+    renderMacDraft('');
     recall = -1;
     input.value = '';
     autosize();
@@ -2030,11 +2110,10 @@ async function send(force = false, now = false) {
     setTimeout(tick, 400);
   } catch (error) {
     if (error.data?.code === 'draft') {
-      if (confirm(`On the Mac, this session's prompt already holds:\n\n"${error.data.draft}"\n\nYour message would go after it. Send anyway?`)) {
-        button.disabled = false;
-        sending = false;
-        return send(true, now);
-      }
+      // Not sent: it would be typed in where the caret is on the Mac, in
+      // the middle of what is there. The text is shown above the box.
+      renderMacDraft(error.data.draft);
+      toast('There is text in the prompt on the Mac. Use it here or clear it first.');
     } else if (error.data?.code === 'question') {
       toast('Claude is asking something. Answer that first.');
     } else if (error.status !== 401) {
