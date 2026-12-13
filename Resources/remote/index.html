@@ -148,6 +148,8 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; white-space: nowrap; overflow
 .sent-image .i { width: 15px; height: 15px; }
 .pending .bubble { opacity: .55; }
 .pending .when { font-style: italic; }
+.send-now { font: inherit; font-style: normal; font-weight: 600; color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; }
+.send-now:disabled { opacity: .5; cursor: default; }
 .msg.assistant p, .msg.assistant ul, .msg.assistant ol, .msg.assistant pre { margin: 0 0 1em; }
 .msg.assistant > :last-child { margin-bottom: 0; }
 .msg.assistant strong { color: var(--strong); font-weight: 650; }
@@ -1315,18 +1317,20 @@ async function pollChat() {
 }
 
 // What was just sent shows at once, faded, until the transcript has it: that
-// is only once Claude Code has read it, a moment later, or after the turn
-// when Claude was busy. Each message that arrives takes the oldest one away.
-function showPending(message) {
+// is only once Claude Code has read it, a moment later, or after the step
+// Claude is on when it was busy. Each message that arrives takes the oldest
+// one away. A queued one can go at once, as Claude Code's send-now key does.
+function showPending(message, now = false) {
   const box = $('#messages');
   const parts = message.parts || [{ text: message.text }];
   const text = parts.map((part) => part.text ?? '').join('').trim();
   const images = parts.filter((part) => part.image).length;
-  const queued = chat.activity === 'busy' || chat.activity === 'background';
+  const queued = !now && (chat.activity === 'busy' || chat.activity === 'background');
+  const sendNow = serverCan('sendNow') ? ' · <button type="button" class="send-now" data-send-now title="Or ⌘ / Ctrl + Return while typing">Send now</button>' : '';
   box.insertAdjacentHTML('beforeend', `<div class="pending">`
     + (text ? `<div class="msg user"><div class="bubble">${esc(text)}</div></div>` : '')
     + Array.from({ length: images }, () => `<div class="sent-image">${icon('image')}Image</div>`).join('')
-    + `<div class="when">${queued ? 'Queued, Claude reads it after this turn' : 'Sending…'}</div></div>`);
+    + `<div class="when">${queued ? `Queued, Claude reads it after its current step${sendNow}` : 'Sending…'}</div></div>`);
   box.scrollTop = box.scrollHeight;
 }
 function settlePending(entries) {
@@ -1859,15 +1863,18 @@ function saveDraft() {
 }
 
 // With a real keyboard (the Air), Return sends and Shift-Return is a new line;
-// on a phone, Return is a new line and the button sends. Esc stops Claude, the
-// way it does on the Mac, and ↑ in an empty box brings back what you sent.
+// on a phone, Return is a new line and the button sends. While Claude works,
+// ⌘/Ctrl-Return sends at once instead of after its current step, like
+// Ctrl-Return in Claude Code. Esc stops Claude, the way it does on the Mac,
+// and ↑ in an empty box brings back what you sent.
 const fineKeyboard = matchMedia('(pointer: fine)').matches;
 input.addEventListener('keydown', (event) => {
   if (event.isComposing) return;
   if (fineKeyboard && event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault();
     if (event.repeat) return;
-    return send();
+    const working = chat && (chat.activity === 'busy' || chat.activity === 'background');
+    return send(false, (event.metaKey || event.ctrlKey) && working && serverCan('sendNow'));
   }
   if (event.key === 'Escape') {
     if (!$('#slash').hidden) { $('#slash').hidden = true; return; }
@@ -1950,7 +1957,7 @@ function compose() {
 // Return in that time, or a held key repeating, sent the message twice.
 let sending = false;
 
-async function send(force = false) {
+async function send(force = false, now = false) {
   if (!chat || sending) return;
   if (Object.values(held.items).some((item) => item.uploading)) return toast('Still uploading. One moment.');
   const message = compose();
@@ -1961,12 +1968,9 @@ async function send(force = false) {
   const sentIn = chat;
   const seen = chat.userSeen || 0;
   try {
-    await api('/api/send', { id: chat.id, ...message, force });
+    await api('/api/send', { id: chat.id, ...message, force, ...(now ? { now: true } : {}) });
     // Not when the transcript already had it back while this was on its way.
-    if (chat === sentIn && (chat.userSeen || 0) === seen) showPending(message);
-    if (chat.activity === 'busy' || chat.activity === 'background') {
-      toast('Queued. Claude reads it when this turn is done.');
-    }
+    if (chat === sentIn && (chat.userSeen || 0) === seen) showPending(message, now);
     if (!Object.keys(held.items).length) rememberSent(input.value.trim());
     recall = -1;
     input.value = '';
@@ -1980,7 +1984,7 @@ async function send(force = false) {
       if (confirm(`On the Mac, this session's prompt already holds:\n\n"${error.data.draft}"\n\nYour message would go after it. Send anyway?`)) {
         button.disabled = false;
         sending = false;
-        return send(true);
+        return send(true, now);
       }
     } else if (error.data?.code === 'question') {
       toast('Claude is asking something. Answer that first.');
@@ -2463,6 +2467,22 @@ document.addEventListener('keydown', (event) => {
 // was selected to copy stays selected; links, buttons and the tool lines keep
 // their own click. With a mouse only: on a phone a tap there would pull up
 // the keyboard, which is not what a tap to scroll or read means.
+// Send now on a queued message: every waiting one goes, as in Claude Code.
+$('#messages').addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-send-now]');
+  if (!button || !chat) return;
+  button.disabled = true;
+  try {
+    await api('/api/key', { id: chat.id, key: 'send-now' });
+    for (const note of $('#messages').querySelectorAll('.pending .when')) note.textContent = 'Sending…';
+    if (fineKeyboard) typingTarget().focus({ preventScroll: true });
+    setTimeout(tick, 400);
+  } catch (error) {
+    button.disabled = false;
+    if (error.status !== 401) toast(error.message);
+  }
+});
+
 $('#messages').addEventListener('click', (event) => {
   if (!fineKeyboard || !chat) return;
   if (event.target.closest('a, button, summary, input, textarea, select, label, iframe, [data-delete]')) return;

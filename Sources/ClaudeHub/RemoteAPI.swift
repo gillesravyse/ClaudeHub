@@ -100,7 +100,7 @@ enum RemoteAPI {
                 // What this build of the server takes. The page is read from
                 // disk on every request, so a newer page can meet an app that
                 // has not been restarted yet, and it asks before it uses these.
-                "features": ["parts", "restart", "paste", "view", "snapshot", "suggest", "delete", "sudo"]
+                "features": ["parts", "restart", "paste", "view", "snapshot", "suggest", "delete", "sudo", "sendNow"]
                     + (Dictation.isAvailable ? ["voice"] : [])]
     }
 
@@ -410,9 +410,12 @@ enum RemoteAPI {
         if manager.isRestoring(tab.id) {
             return .error("The session is still taking the last message in. Try again in a moment.", status: 409)
         }
+        // While Claude works: at once, as Claude Code's send-now key does,
+        // rather than after the step it is on.
+        let now = body["now"] as? Bool ?? false
         let taken = hasImages || hasPastes
-            ? manager.submit(steps, to: tab.id)
-            : manager.submit(typedText(text), to: tab.id)
+            ? manager.submit(steps, to: tab.id, now: now)
+            : manager.submit(typedText(text), to: tab.id, now: now)
         guard taken else {
             return .error("The session did not take it.", status: 409)
         }
@@ -456,7 +459,7 @@ enum RemoteAPI {
     private static let keys: [String: String] = [
         "enter": "\r", "esc": "\u{1b}", "tab": "\t", "shift-tab": "\u{1b}[Z",
         "up": "\u{1b}[A", "down": "\u{1b}[B", "left": "\u{1b}[D", "right": "\u{1b}[C",
-        "backspace": "\u{7f}",
+        "backspace": "\u{7f}", "send-now": TerminalManager.sendNowKey,
         "1": "1", "2": "2", "3": "3", "4": "4", "5": "5", "6": "6", "7": "7", "8": "8", "9": "9",
     ]
 
@@ -467,6 +470,10 @@ enum RemoteAPI {
         }
         guard let name = body["key"] as? String, let sequence = keys[name] else {
             return .error("Unknown key.", status: 400)
+        }
+        // With text in the prompt on the Mac, send-now would send that too.
+        if name == "send-now", TerminalManager.shared.draft(in: tab.id) != nil {
+            return .error("There is unsent text in this session on the Mac.", status: 409)
         }
         guard TerminalManager.shared.press(sequence, in: tab.id) else {
             return .error("This session is not running.", status: 409)

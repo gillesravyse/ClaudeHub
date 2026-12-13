@@ -49,6 +49,8 @@ final class TerminalManager: NSObject, ObservableObject {
         /// A message from the phone rather than a draft being put back: it
         /// goes into whatever the prompt holds, and Return sends it at the end.
         var sends = false
+        /// Sent with Claude Code's send-now key instead of Return.
+        var now = false
         /// Text is being typed in, a little at a time; the next step waits.
         var typing = false
     }
@@ -906,8 +908,9 @@ final class TerminalManager: NSObject, ObservableObject {
         }
         pendingRestores[id] = nil
         if restore.sends {
+            let key = restore.now ? Self.sendNowKey : "\r"
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self, weak view] in
-                view?.send(txt: "\r")
+                view?.send(txt: key)
                 self?.confirmSubmitted(id, attemptsLeft: 3)
             }
         }
@@ -1112,9 +1115,15 @@ final class TerminalManager: NSObject, ObservableObject {
         terminals[tabID].flatMap(Self.suggestion(of:))
     }
 
+    /// Claude Code's send-now key, ⌃X ⌃S: a message typed while Claude works
+    /// reaches it at once instead of after the current step (a running
+    /// command goes on in the background); with the prompt empty, the
+    /// messages already waiting go.
+    static let sendNowKey = "\u{18}\u{13}"
+
     /// Types a message into a session and sends it, the way you would at the
     /// keyboard: as a paste, so line breaks stay line breaks, then Return as a
-    /// keystroke of its own.
+    /// keystroke of its own. `now` sends it with the send-now key instead.
     ///
     /// While Claude is working the session reads its input late, and a Return
     /// that lands in the same read as the text was lost: the message sat in
@@ -1122,11 +1131,12 @@ final class TerminalManager: NSObject, ObservableObject {
     /// Return pressed again while the text is still there. A message sent
     /// during a turn ends up in Claude Code's queue, as typed ones do.
     @discardableResult
-    func submit(_ text: String, to tabID: String) -> Bool {
+    func submit(_ text: String, to tabID: String, now: Bool = false) -> Bool {
         guard let view = terminals[tabID], !deadTabs.contains(tabID) else { return false }
+        let key = now ? Self.sendNowKey : "\r"
         let enter = { [weak self, weak view] in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                view?.send(txt: "\r")
+                view?.send(txt: key)
                 self?.confirmSubmitted(tabID, attemptsLeft: 3)
             }
         }
@@ -1190,10 +1200,11 @@ final class TerminalManager: NSObject, ObservableObject {
     /// open. It runs over the next few beats, so the answer here is only
     /// whether it could start.
     @discardableResult
-    func submit(_ steps: [PasteMemory.Step], to tabID: String) -> Bool {
+    func submit(_ steps: [PasteMemory.Step], to tabID: String, now: Bool = false) -> Bool {
         guard terminals[tabID] != nil, !deadTabs.contains(tabID), pendingRestores[tabID] == nil else { return false }
         var restore = Restore(steps: steps)
         restore.sends = true
+        restore.now = now
         pendingRestores[tabID] = restore
         return true
     }
