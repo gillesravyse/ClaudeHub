@@ -1280,7 +1280,7 @@ $('#accountList').addEventListener('click', async (event) => {
 
 function openChat(id) {
   saveScroll();
-  chat = { id, next: -1, first: true };
+  chat = { id, next: -1, first: true, said: [] };
   $('#messages').innerHTML = '';
   $('#chatTitle').textContent = '';
   $('#chatSub').textContent = '';
@@ -1358,6 +1358,7 @@ async function pollChat() {
       const waiting = [...box.querySelectorAll('.pending')];
       box.innerHTML = '';
       box.append(...waiting);
+      chat.said = [];
     }
     appendEntries(box, data.entries || []);
     settlePending(data.entries || []);
@@ -1448,6 +1449,10 @@ function appendEntries(box, entries) {
         + `<div class="compacted-text">${esc(entry.text)}</div></details>`);
       continue;
     }
+    if (entry.role === 'user' && entry.text !== '[image]' && chat?.said) {
+      chat.said.push({ text: entry.text, at: entry.ts ? Date.parse(entry.ts) : Date.now() });
+      if (chat.said.length > 100) chat.said.shift();
+    }
     if (entry.role === 'user' && entry.text === '[image]') { box.insertAdjacentHTML('beforeend', `<div class="sent-image"${ts}>${icon('image')}Image</div>`); continue; }
     let html = '';
     if (entry.role === 'user') {
@@ -1486,6 +1491,11 @@ function renderChrome(data) {
   // An app not restarted yet sends no draft: then only a refused message
   // shows it, and it stays until this chat sends or another one opens.
   if (serverCan('clearDraft') || $('#macDraft').dataset.chat !== chat.id) renderMacDraft(data.draft || '');
+  // Just stopped, and Claude Code gave the message back: into the box.
+  if (takeBack?.chat === chat.id && chat.macDraft && serverCan('clearDraft')) {
+    if (Date.now() < takeBack.until && !/busy|background/.test(tab.activity)) { takeBack = null; takeMacDraft('use'); }
+  }
+  if (takeBack && Date.now() > takeBack.until) takeBack = null;
   if (announceMode) {
     announceMode = false;
     const mode = (data.screen || '').match(/(?:⏵⏵|⏸)\s*([^()\n·]+?)\s+on\b/);
@@ -1523,7 +1533,7 @@ function renderChrome(data) {
 }
 
 $('#status').addEventListener('click', async (event) => {
-  if (event.target.id === 'stopBtn') return press('esc');
+  if (event.target.id === 'stopBtn') return stopClaude();
   if (event.target.id === 'moveBtn') return restartChat();
   if (event.target.id !== 'startBtn' || !chat) return;
   try { await api('/api/start', { id: chat.id }); toast('Starting…'); } catch (error) { toast(error.message); }
@@ -1551,7 +1561,7 @@ function useKey(key) {
   if (chat?.activity === 'needsInput') return press(key);
   switch (key) {
     case 'shift-tab': announceMode = true; return press(key);   // Claude Code's mode
-    case 'esc': if (working) press('esc'); return;                // stop, as the button does
+    case 'esc': if (working) stopClaude(); return;               // stop, as the button does
     case 'up': case 'down': input.focus(); recallFrom(key === 'up'); return;
     case 'left': case 'right': return moveCaret(key === 'left' ? -1 : 1);
     case 'enter': return send();
@@ -1586,23 +1596,31 @@ function renderMacDraft(raw) {
   if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
   box.hidden = !text;
 }
-$('#macDraft').addEventListener('click', async (event) => {
+$('#macDraft').addEventListener('click', (event) => {
   const what = event.target.closest('[data-draft]')?.dataset.draft;
-  if (!what || !chat) return;
+  if (what) takeMacDraft(what);
+});
+async function takeMacDraft(what) {
+  if (!chat) return;
   const text = chat.macDraft;
   try {
     const { cleared } = await api('/api/key', { id: chat.id, key: 'clear-draft' });
     if (!cleared) return toast('It is still there. Clear it on the Mac.');
     if (what === 'use' && text) {
-      input.value = input.value.trim() ? `${text}\n${input.value}` : text;
-      autosize();
-      saveDraft();
+      // The message that went from here, with its pictures, if that is it.
+      const mine = lastSent?.chat === chat.id && sameWords(lastSent.text) === sameWords(text) ? lastSent : null;
+      if (mine && !input.value.trim()) putBack(mine);
+      else {
+        input.value = input.value.trim() ? `${text}\n${input.value}` : text;
+        autosize();
+        saveDraft();
+      }
       input.focus();
     }
     renderMacDraft('');
     setTimeout(tick, 300);
   } catch (error) { if (error.status !== 401) toast(error.message); }
-});
+}
 
 $('#keysBtn').addEventListener('click', () => {
   const keys = $('#keys');
@@ -2102,7 +2120,16 @@ input.addEventListener('keydown', (event) => {
   }
   if (event.key === 'Escape') {
     if (!$('#slash').hidden) { $('#slash').hidden = true; return; }
-    if (chat && (chat.activity === 'busy' || chat.activity === 'background')) press('esc');
+    if (chat && (chat.activity === 'busy' || chat.activity === 'background')) stopClaude();
+    return;
+  }
+  // Ctrl-C with nothing selected stops Claude, as it does in the terminal
+  // (on a Mac, copying is ⌘C).
+  if (event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === 'c'
+      && input.selectionStart === input.selectionEnd
+      && chat && (chat.activity === 'busy' || chat.activity === 'background')) {
+    event.preventDefault();
+    stopClaude();
     return;
   }
   if (event.key === 'Backspace' && input.selectionStart === input.selectionEnd && removeHeldBeforeCaret()) {
@@ -2115,26 +2142,73 @@ input.addEventListener('keydown', (event) => {
 });
 $('#composer').addEventListener('submit', (event) => { event.preventDefault(); send(); });
 
-// What was sent from this device, newest last, for ↑.
+// ↑ in an empty box brings back what was said before in this chat, newest
+// first, as Claude Code's own ↑ does: from the conversation itself, so also
+// what was sent from the phone or typed on the Mac. What was sent from this
+// device comes back with its pictures and pastes.
 let recall = -1;
+let lastSent = null;
 const sentKey = () => 'claudehub-sent:' + (chat?.id || '');
-function sentList() { try { return JSON.parse(localStorage.getItem(sentKey()) || '[]'); } catch { return []; } }
-function rememberSent(text) {
-  if (!text || /\n/.test(text) && text.length > 2000) return;
-  const list = sentList().filter((item) => item !== text);
-  list.push(text);
-  localStorage.setItem(sentKey(), JSON.stringify(list.slice(-20)));
+function sentList() {
+  try { return JSON.parse(localStorage.getItem(sentKey()) || '[]').map((item) => typeof item === 'string' ? { text: item } : item); }
+  catch { return []; }
 }
-function recallFrom(up) {
-  const list = sentList();
-  // Only from an empty box, or while already walking through the list.
-  if (!list.length || (recall < 0 && (!up || input.value))) return false;
-  if (recall >= 0 && input.value !== list[list.length - 1 - recall]) { recall = -1; return false; }
-  recall = up ? Math.min(recall + 1, list.length - 1) : recall - 1;
-  input.value = recall < 0 ? '' : list[list.length - 1 - recall];
+function settledHeld() {
+  return Object.fromEntries(Object.entries(held.items).filter(([, item]) => !item.uploading));
+}
+function rememberSent(text, items = {}) {
+  if (!text || /\n/.test(text) && text.length > 2000) return;
+  const kept = Object.fromEntries(Object.entries(items).filter(([key, item]) => !item.uploading && text.includes(key)));
+  const list = sentList().filter((item) => item.text !== text);
+  list.push({ text, items: kept, at: Date.now() });
+  try { localStorage.setItem(sentKey(), JSON.stringify(list.slice(-20))); }
+  catch { try { localStorage.setItem(sentKey(), JSON.stringify(list.slice(-20).map(({ text: t, at }) => ({ text: t, at })))); } catch { /* full */ } }
+}
+// The same message, whatever its stand-ins are numbered: Claude Code numbers
+// pictures per session, this page per message.
+const sameWords = (text) => String(text).replace(/\[(?:Image|Pasted text|File) #\d+[^\]]*\]/g, '').replace(/\s+/g, ' ').trim();
+function recallList() {
+  const mine = sentList();
+  const list = (chat?.said || []).map((said) => mine.find((item) => sameWords(item.text) === sameWords(said.text))
+    // A picture that only the Mac has cannot come back; its stand-in goes.
+    || { text: said.text.replace(/\[Image #\d+\]\s?/g, '').trim(), at: said.at });
+  for (const item of mine) if (!list.some((known) => sameWords(known.text) === sameWords(item.text))) list.push(item);
+  list.sort((a, b) => (a.at || 0) - (b.at || 0));
+  const seen = new Set();
+  return list.reverse().filter((item) => item.text && !seen.has(sameWords(item.text)) && seen.add(sameWords(item.text))).reverse();
+}
+function putBack(item) {
+  input.value = item?.text || '';
+  held = { next: 1, items: {} };
+  for (const [key, value] of Object.entries(item?.items || {})) {
+    held.items[key] = { ...value, uploading: false };
+    const number = Number(key.match(/#(\d+)/)?.[1] || 0);
+    if (number >= held.next) held.next = number + 1;
+  }
+  renderAttachments();
   autosize();
   input.setSelectionRange(input.value.length, input.value.length);
+  saveDraft();
+}
+function recallFrom(up) {
+  const list = recallList();
+  // Only from an empty box, or while already walking through the list.
+  if (!list.length || (recall < 0 && (!up || input.value))) return false;
+  if (recall >= 0 && input.value !== list[list.length - 1 - recall]?.text) { recall = -1; return false; }
+  recall = up ? Math.min(recall + 1, list.length - 1) : recall - 1;
+  putBack(recall < 0 ? null : list[list.length - 1 - recall]);
   return true;
+}
+
+// Stopping Claude right after sending gives the message back, as on the Mac:
+// Claude Code puts it back in its prompt, and from there it comes into the
+// box here, with its pictures if it went from here. Too late for that, and
+// Claude stops what it was doing; ↑ then brings the message back.
+let takeBack = null;
+function stopClaude() {
+  if (!chat) return;
+  takeBack = { chat: chat.id, until: Date.now() + 8000 };
+  press('esc');
 }
 
 // The message as the Mac should receive it: the pasted texts and file paths
@@ -2194,7 +2268,8 @@ async function send(force = false, now = false) {
   const pending = showPending(message, now);
   try {
     await api('/api/send', { id: chat.id, ...message, force, ...(now ? { now: true } : {}) });
-    if (!Object.keys(held.items).length) rememberSent(input.value.trim());
+    rememberSent(input.value.trim(), held.items);
+    lastSent = { chat: chat.id, text: input.value.trim(), items: settledHeld(), at: Date.now() };
     renderMacDraft('');
     recall = -1;
     input.value = '';
