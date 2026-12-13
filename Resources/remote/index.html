@@ -350,23 +350,52 @@ details.tools > summary::before, details.compacted > summary::before {
 details.tools[open] > summary::before, details.compacted[open] > summary::before { transform: rotate(90deg); }
 /* Agents: a line when one starts, reports or is sent something, its report
    folded away, and the ones at work under the status line. */
-.agent-line { position: relative; margin: 0 0 1.1em; padding-left: 20px; font-size: 14px; color: var(--muted); }
-.agent-line .i { position: absolute; left: 0; top: .2em; width: 15px; height: 15px; color: var(--blue); }
-.agent-line b { color: var(--fg); font-weight: 600; }
-.agent-line.finished .i { color: var(--green); }
-.agent-line.failed, .agent-line.failed .i { color: var(--red); }
-.agent-line.stopped .i { color: var(--grey); }
-details.agent-report { position: relative; margin: 0 0 1.1em; padding-left: 20px; }
-details.agent-report > summary { list-style: none; cursor: pointer; font-size: 14px; color: var(--muted); display: flex; gap: 6px; min-width: 0; }
-details.agent-report > summary::-webkit-details-marker { display: none; }
-details.agent-report > summary .i { position: absolute; left: 0; top: .2em; width: 15px; height: 15px; color: var(--green); }
-details.agent-report > summary b { color: var(--fg); font-weight: 600; }
-details.agent-report > summary > span:first-of-type { flex: none; }
-details.agent-report > summary .preview { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-details.agent-report[open] > summary .preview { display: none; }
+.agent-card, details.agent-report { position: relative; margin: 0 0 1.1em; padding-left: 20px; }
+.agent-card > summary, details.agent-report > summary {
+  list-style: none; cursor: pointer; font-size: 14px; color: var(--muted); display: flex; gap: 8px; min-width: 0; align-items: baseline;
+}
+.agent-card > summary::-webkit-details-marker, details.agent-report > summary::-webkit-details-marker { display: none; }
+.agent-card > summary .i, details.agent-report > summary .i { position: absolute; left: 0; top: .2em; width: 15px; height: 15px; color: var(--blue); }
+.agent-card.running > summary .i { color: var(--orange); }
+.agent-card.finished > summary .i { color: var(--green); }
+.agent-card.failed > summary .i, .agent-card.failed .state { color: var(--red); }
+.agent-card.stopped > summary .i { color: var(--grey); }
+.agent-card .who, details.agent-report > summary > span:first-of-type { flex: none; }
+.agent-card b, details.agent-report > summary b { color: var(--fg); font-weight: 600; }
+.agent-card .preview, details.agent-report .preview { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.agent-card[open] > summary .preview, details.agent-report[open] > summary .preview { display: none; }
 .agent-body { margin: .6em 0 0; padding: 4px 0 4px 12px; border-left: 2px solid var(--line); }
-.agent-body.msg.assistant { padding-left: 12px; }
-.agent-body.msg.assistant::before { display: none; }
+.agent-body.msg.assistant, .agent-report-text.msg.assistant { padding-left: 12px; }
+.agent-body.msg.assistant::before, .agent-report-text.msg.assistant::before { display: none; }
+.agent-report-text.msg.assistant { padding-left: 0; margin-top: .5em; }
+.agent-log { font-size: 13.5px; color: var(--muted); }
+.agent-log > div { margin-bottom: .35em; }
+.agent-log:empty { display: none; }
+/* A turn that is done: one line, "Worked for 3m 12s", that opens to the work. */
+details.turn-fold { position: relative; margin: 0 0 1.1em; padding-left: 20px; }
+details.turn-fold > summary { list-style: none; cursor: pointer; font-size: 14px; color: var(--muted); padding: 2px 0; user-select: none; }
+details.turn-fold > summary::-webkit-details-marker { display: none; }
+details.turn-fold > summary::before {
+  content: ""; position: absolute; left: 3px; top: 9px; width: 0; height: 0;
+  border-left: 5px solid currentColor; border-top: 4px solid transparent; border-bottom: 4px solid transparent;
+  transition: transform .15s;
+}
+details.turn-fold[open] > summary::before { transform: rotate(90deg); }
+.turn-fold-body { margin: .8em 0 0 -20px; padding-left: 6px; border-left: 2px solid var(--line); }
+/* A Markdown table, as a table: it scrolls sideways on a phone instead of
+   running off the side as a block of pipes. */
+.md-table { overflow-x: auto; margin: 0 0 1em; }
+.md-table table { border-collapse: collapse; font-size: .93em; line-height: 1.45; }
+.md-table th, .md-table td { text-align: left; vertical-align: top; padding: 7px 14px 7px 0; border-bottom: 1px solid var(--line); min-width: 6em; max-width: 30em; }
+.md-table th { color: var(--strong); font-weight: 650; }
+@media (max-width: 600px) {
+  .md-table thead { display: none; }
+  .md-table table, .md-table tbody, .md-table tr, .md-table td { display: block; }
+  .md-table tr { padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .md-table td { border: 0; padding: 2px 0; max-width: none; min-width: 0; }
+  .md-table td:first-child { color: var(--strong); font-weight: 650; }
+  .md-table td[data-label]:not(:first-child)::before { content: attr(data-label) ": "; color: var(--muted); }
+}
 .agent-body > :last-child { margin-bottom: 0; }
 .agents { padding: 0 24px 6px; flex: none; display: flex; flex-direction: column; gap: 3px; font-size: 13px; color: var(--muted); }
 .agent-now { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -1367,6 +1396,7 @@ async function pollChat() {
     chat.next = data.next;
   }
   renderChrome(data);
+  if (!data.tab.cursor) foldTurns(box, data.tab.activity);
   renderSudo(data.tab);
   if (chat.first) restoreScroll(box);
   else if (atBottom && box.scrollHeight !== height) box.scrollTop = box.scrollHeight;
@@ -1408,8 +1438,44 @@ function clock(iso) {
     ? time : `${time} · ${when.toLocaleDateString([], { day: 'numeric', month: 'short' })}`;
 }
 
-// A run of tool calls folds into one line — "6 tools · Bash, Read, Edit" —
-// that opens to show each of them. One that failed keeps the line red.
+// A run of tool calls folds into one line that says what was done — "Ran 3
+// commands and read 2 files" — and opens to show each of them. The line is
+// red only when the last call in it failed: one that a retry put right is
+// shown inside.
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const TOOL_PHRASES = {
+  Bash: (n) => `ran ${plural(n, 'command')}`,
+  Read: (n) => `read ${plural(n, 'file')}`,
+  Edit: (n) => `edited ${plural(n, 'file')}`,
+  NotebookEdit: (n) => `edited ${plural(n, 'notebook')}`,
+  Write: (n) => `wrote ${plural(n, 'file')}`,
+  Grep: (n) => (n === 1 ? 'searched once' : `searched ${n} times`),
+  Glob: (n) => (n === 1 ? 'looked for files' : `looked for files ${n} times`),
+  WebSearch: (n) => (n === 1 ? 'searched the web' : `searched the web ${n} times`),
+  WebFetch: (n) => `read ${plural(n, 'web page')}`,
+  SendMessage: (n) => `sent ${plural(n, 'message')}`,
+  TodoWrite: () => 'updated the to-do list',
+};
+const FILE_TOOLS = new Set(['Read', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit']);
+function toolSentence(calls) {
+  const kinds = new Map();
+  const others = new Set();
+  for (const call of calls) {
+    const key = call.tool === 'MultiEdit' ? 'Edit' : TOOL_PHRASES[call.tool] ? call.tool : 'other';
+    if (key === 'other') others.add(call.tool);
+    const kind = kinds.get(key) || { calls: 0, things: new Set() };
+    kind.calls += 1;
+    kind.things.add(FILE_TOOLS.has(call.tool) ? call.text : kind.calls);
+    kinds.set(key, kind);
+  }
+  const named = [...kinds].filter(([key]) => key !== 'other');
+  const parts = named.slice(0, 2).map(([key, kind]) => TOOL_PHRASES[key](kind.things.size));
+  const rest = named.slice(2).reduce((sum, [, kind]) => sum + kind.calls, 0) + (kinds.get('other')?.calls || 0);
+  if (rest && !parts.length && others.size === 1) parts.push(`used ${[...others][0]}${rest > 1 ? ` ${rest} times` : ''}`);
+  else if (rest) parts.push(`${plural(rest, parts.length ? 'other action' : 'action')}`);
+  const text = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0] || 'worked';
+  return text[0].toUpperCase() + text.slice(1);
+}
 function addTool(box, entry) {
   let group = box.lastElementChild;
   if (!group?.classList.contains('tools')) {
@@ -1417,23 +1483,21 @@ function addTool(box, entry) {
     group.className = 'tools';
     if (entry.ts) group.dataset.ts = entry.ts;
     group.innerHTML = '<summary></summary>';
-    group._names = [];
-    group._count = 0;
-    group._errors = 0;
+    group._calls = [];
     box.appendChild(group);
   }
   group.insertAdjacentHTML('beforeend',
     `<div class="tool${entry.error ? ' error' : ''}"><b>${esc(entry.tool)}</b> ${esc(entry.text)}`
     + (entry.command ? `<code class="cmd">${esc(entry.command)}</code>` : '') + '</div>');
-  group._count += 1;
-  if (entry.error) group._errors += 1;
-  if (!group._names.includes(entry.tool)) group._names.push(entry.tool);
+  group._calls.push({ tool: entry.tool, text: entry.text, error: !!entry.error });
+  if (entry.ts) group.dataset.last = entry.ts;
+  const calls = group._calls.filter((call) => !call.error);
+  const failed = group._calls[group._calls.length - 1].error;
+  const what = calls.length === 1 ? `${esc(calls[0].tool)} ${esc(calls[0].text)}`
+    : calls.length ? esc(toolSentence(calls)) : esc(entry.tool);
   const summary = group.firstElementChild;
-  summary.classList.toggle('error', group._errors > 0);
-  const what = group._count === 1
-    ? `${esc(entry.tool)} ${esc(entry.text)}`
-    : `${group._count} tools · ${esc(group._names.slice(0, 4).join(', '))}${group._names.length > 4 ? '…' : ''}`;
-  summary.innerHTML = what + (group._errors ? ` · ${group._errors} failed` : '');
+  summary.classList.toggle('error', failed);
+  summary.innerHTML = what + (failed ? ' · failed' : '');
 }
 
 // Claude Code's summary after a compaction. The Mac marks it; an app that has
@@ -1726,41 +1790,80 @@ const OPENED = {
   localhost: { icon: 'globe', act: 'Take a picture' },
 };
 
-// Agents, as the terminal shows them: one starts, reports back, is sent
-// something. A report is folded away under its first line.
+// How long something took: "47s", "3m 12s", "1h 19m".
 function duration(seconds) {
   const s = Math.round(seconds);
   if (s < 60) return `${s}s`;
   if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
   return `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`;
 }
+// Each agent is one card that keeps itself up to date, as in T3 Code: what it
+// is called, how it is doing, and once done, its report under it. Something
+// it reports later changes its card rather than adding a line.
+function newAgentCard(box, name, ts) {
+  box.insertAdjacentHTML('beforeend', `<details class="agent-card running"${ts ? ` data-ts="${esc(ts)}"` : ''}>`
+    + `<summary>${icon('agent')}<span class="who"><b>“${esc(name)}”</b> <span class="state">working</span></span>`
+    + '<span class="preview"></span></summary><div class="agent-body"><div class="agent-log"></div></div></details>');
+  const card = box.lastElementChild;
+  card.dataset.agent = name;
+  return card;
+}
+function agentCard(box, name, ts) {
+  const cards = [...$('#messages').querySelectorAll('.agent-card')].filter((card) => card.dataset.agent === name);
+  return cards[cards.length - 1] || newAgentCard(box, name, ts);
+}
+function setCard(card, state, label, preview) {
+  if (state) {
+    card.classList.remove('running', 'finished', 'failed', 'stopped');
+    card.classList.add(state);
+  }
+  if (label !== undefined) card.querySelector('.state').textContent = label;
+  if (preview !== undefined) card.querySelector('.preview').textContent = preview;
+}
+const firstLine = (text) => ((text || '').split('\n').find((line) => line.trim()) || '').replace(/[*`#]/g, '').trim();
 function addAgent(box, entry) {
   // "… is waiting on its own background work" comes again and again; the
   // list under the status line says it once.
   if (entry.event === 'update' && /waiting on its own background work/.test(entry.text || '')) return;
   const ts = entry.ts ? ` data-ts="${esc(entry.ts)}"` : '';
-  const name = (text) => `<b>“${esc(text || 'Agent')}”</b>`;
-  if (entry.event === 'report' || entry.event === 'message') {
-    const title = entry.event === 'report' ? `Report from ${name(entry.name)}`
-      : `Message from ${entry.name ? name(entry.name) : '<b>another session</b>'}`;
-    const first = (entry.text || '').split('\n').find((line) => line.trim()) || '';
-    box.insertAdjacentHTML('beforeend', `<details class="agent-report"${ts}><summary>${icon('agent')}<span>${title}</span>`
-      + `<span class="preview">${esc(first.replace(/[*`#]/g, ''))}</span></summary>`
+  // From another session, not from one of this chat's agents.
+  if (entry.event === 'message' && !entry.name) {
+    box.insertAdjacentHTML('beforeend', `<details class="agent-report"${ts}><summary>${icon('agent')}<span>Message from <b>another session</b></span>`
+      + `<span class="preview">${esc(firstLine(entry.text))}</span></summary>`
       + `<div class="agent-body msg assistant">${markdown(entry.text || '')}</div></details>`);
     return;
   }
-  let html;
   if (entry.event === 'started') {
-    html = `Agent ${name(entry.text)} started` + (entry.kind ? ` · ${esc(entry.kind)}` : '')
-      + (entry.background ? ', in the background' : '');
-  } else if (entry.event === 'sent') {
-    html = `To ${name(entry.name)}: ${esc(entry.text)}`;
-  } else {
-    // The terminal's own words: Agent "Audit" finished.
-    html = esc(entry.text).replace(/^Agent &quot;(.+?)&quot;/, (match, agent) => `Agent <b>“${agent}”</b>`);
-    if (entry.duration) html += ` · ${duration(entry.duration)}`;
+    // A second agent by the same name gets a card of its own.
+    const card = newAgentCard(box, entry.text || 'Agent', entry.ts);
+    setCard(card, 'running', [entry.kind, entry.background ? 'in the background' : ''].filter(Boolean).join(', ') || 'working');
+    return;
   }
-  box.insertAdjacentHTML('beforeend', `<div class="agent-line ${esc(entry.event || '')}"${ts}>${icon('agent')}<span>${html}</span></div>`);
+  const name = entry.name || (entry.text || '').match(/^Agent "(.+?)"/)?.[1] || 'Agent';
+  // Claude was woken by it: for folding, the answer before this one stays.
+  if (entry.event !== 'sent') box.insertAdjacentHTML('beforeend', `<span class="wake" hidden${ts}></span>`);
+  const card = agentCard(box, name, entry.ts);
+  const log = (html) => card.querySelector('.agent-log').insertAdjacentHTML('beforeend', `<div>${html}</div>`);
+  const took = entry.duration ? ` · ${duration(entry.duration)}` : '';
+  switch (entry.event) {
+    case 'sent':
+      // Sent something after it was done: that sets it to work again.
+      log(`<b>Sent:</b> ${esc(entry.text)}`);
+      setCard(card, 'running', 'working', `Sent: ${entry.text}`);
+      break;
+    case 'message':
+      card.querySelector('.agent-body').insertAdjacentHTML('beforeend', `<div class="agent-report-text msg assistant">${markdown(entry.text || '')}</div>`);
+      setCard(card, null, undefined, firstLine(entry.text));
+      break;
+    case 'report':
+      card.querySelector('.agent-body').insertAdjacentHTML('beforeend', `<div class="agent-report-text msg assistant">${markdown(entry.text || '')}</div>`);
+      setCard(card, 'finished', 'finished', firstLine(entry.text));
+      break;
+    case 'finished': setCard(card, 'finished', `finished${took}`); break;
+    case 'failed': setCard(card, 'failed', `failed${took}`, (entry.text || '').replace(/^Agent ".+?" failed:?\s*/, '')); break;
+    case 'stopped': setCard(card, 'stopped', `stopped${took}`); break;
+    default: log(esc(entry.text));
+  }
 }
 
 // The agents at work for this chat, under the status line: what each is
@@ -1778,9 +1881,98 @@ function renderAgents(list) {
       + `<span class="since">${esc(when)}</span></div>`;
   });
   if ((list || []).length > 5) rows.push(`<div class="agent-now">+${list.length - 5} more</div>`);
+  for (const agent of list || []) {
+    const card = [...$('#messages').querySelectorAll('.agent-card.running')].reverse().find((one) => one.dataset.agent === agent.name);
+    if (!card) continue;
+    const waiting = /waiting on its own background work/.test(agent.doing || '');
+    setCard(card, null, waiting ? 'waiting on its own work' : 'working',
+      card.querySelector('.agent-report-text') ? undefined : waiting ? '' : agent.doing || '');
+  }
   const html = rows.join('');
   if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
   box.hidden = !html;
+}
+
+// A turn that is done folds into one line, "Worked for 3m 12s", and keeps in
+// view what matters, as T3 Code does: the last answer, and when that is only a
+// short sign-off, the substantial answer before it; the last answer after
+// each time an agent or a background task woke Claude; the agents, and what
+// it opened. The rest is one tap away. While Claude works, nothing folds.
+let foldSeq = 0;
+let foldMark = '';
+const inView = (el) => el.matches('.agent-card, details.agent-report, .opened, .wake, .turn-fold');
+function foldTurns(box, activity) {
+  const mark = `${chat?.id}|${box.childElementCount}|${activity}|${box.lastElementChild?.dataset.ts || ''}`;
+  if (mark === foldMark) return;
+  for (const el of box.children) if (!el.dataset.seq) el.dataset.seq = ++foldSeq;
+  const turns = [];
+  let turn = { start: null, items: [] };
+  for (const el of [...box.children]) {
+    if (el.matches('.msg.user, .pending')) { turns.push(turn); turn = { start: el, items: [] }; continue; }
+    if (turn.start && !turn.items.length && el.matches('.when, .sent-image')) continue;
+    turn.items.push(el);
+  }
+  turns.push(turn);
+  const going = /busy|background|needsInput/.test(activity) || !!box.querySelector('.pending');
+  turns.forEach((one, index) => {
+    if (!one.items.length || (index === turns.length - 1 && going)) return;
+    foldTurn(one);
+  });
+  foldMark = `${chat?.id}|${box.childElementCount}|${activity}|${box.lastElementChild?.dataset.ts || ''}`;
+}
+function foldTurn(turn) {
+  const fold = turn.items.find((el) => el.classList.contains('turn-fold'));
+  // Folded before, and nothing new since.
+  if (fold && turn.items.every((el) => el === fold || el.dataset.kept)) return;
+  const inside = fold ? [...fold.querySelector('.turn-fold-body').children] : [];
+  const all = [...inside, ...turn.items.filter((el) => el !== fold)].sort((a, b) => a.dataset.seq - b.dataset.seq);
+  const kept = new Set();
+  const replies = [];
+  let last = null;
+  for (const el of all) {
+    if (el.matches('.wake, .note')) { if (last) kept.add(last); last = null; continue; }
+    if (el.matches('.msg.assistant')) { last = el; replies.push(el); }
+  }
+  if (last) kept.add(last);
+  const final = replies[replies.length - 1];
+  if (final && final.textContent.length <= 260 && !final.querySelector('h4, pre, table, li + li')) {
+    const size = final.textContent.length;
+    const before = replies.slice(0, -1).reverse()
+      .find((el) => el.textContent.length >= 180 && el.textContent.length >= size * 1.5);
+    if (before) kept.add(before);
+  }
+  const folded = all.filter((el) => !kept.has(el) && !inView(el));
+  // One run of tools alone folds already; a second fold around it is noise.
+  if (!fold && folded.length === 1 && folded[0].matches('details.tools')) folded.length = 0;
+  if (!folded.length) {
+    for (const el of all) el.dataset.kept = '1';
+    return;
+  }
+  let target = fold;
+  if (!target) {
+    target = document.createElement('details');
+    target.className = 'turn-fold';
+    target.innerHTML = '<summary></summary><div class="turn-fold-body"></div>';
+    turn.items[0].before(target);
+  }
+  const body = target.querySelector('.turn-fold-body');
+  for (const el of folded) { delete el.dataset.kept; body.appendChild(el); }
+  let anchor = target;
+  for (const el of all) {
+    if (folded.includes(el)) continue;
+    el.dataset.kept = '1';
+    anchor.after(el);
+    anchor = el;
+  }
+  target.dataset.kept = '1';
+  target.firstElementChild.textContent = workedFor(turn.start, all);
+}
+function workedFor(start, all) {
+  const times = all.flatMap((el) => [el.dataset.ts, el.dataset.last]).map((ts) => Date.parse(ts || '')).filter(Number.isFinite);
+  const from = Date.parse(start?.dataset.ts || '');
+  if (!times.length) return 'Worked on it';
+  const seconds = Math.round((Math.max(...times) - (Number.isFinite(from) ? from : Math.min(...times))) / 1000);
+  return seconds >= 1 ? `Worked for ${duration(seconds)}` : 'Worked on it';
 }
 
 // A page, picture or PDF that Claude names in its answer: the path itself is
@@ -2970,6 +3162,17 @@ $('#bellBtn').addEventListener('click', async () => {
 
 // ---------- A little Markdown: code blocks, lists, headings, bold, code, links
 
+function mdTable(lines) {
+  const cells = (line) => line.trim().replace(/^\|/, '').replace(/\|\s*$/, '').split('|').map((cell) => cell.trim());
+  const rows = lines.map(cells);
+  const divided = rows.length > 1 && rows[1].every((cell) => /^:?-{2,}:?$/.test(cell) || !cell);
+  const head = divided ? `<thead><tr>${rows[0].map((cell) => `<th>${inline(cell)}</th>`).join('')}</tr></thead>` : '';
+  // Each value knows its column, for a phone, where the rows stand one under the other.
+  const label = (index) => (divided && rows[0][index] ? ` data-label="${esc(rows[0][index].replace(/[*`]/g, ''))}"` : '');
+  const body = (divided ? rows.slice(2) : rows)
+    .map((row) => `<tr>${row.map((cell, index) => `<td${label(index)}>${inline(cell)}</td>`).join('')}</tr>`).join('');
+  return `<div class="md-table"><table>${head}<tbody>${body}</tbody></table></div>`;
+}
 function markdown(source) {
   const out = [];
   String(source).split('```').forEach((part, index) => {
@@ -2982,7 +3185,7 @@ function markdown(source) {
       if (!block.trim()) continue;
       const lines = block.split('\n').filter((line) => line.trim());
       if (lines.every((line) => line.trim().startsWith('|'))) {
-        out.push(`<pre>${esc(lines.join('\n'))}</pre>`);
+        out.push(mdTable(lines));
         continue;
       }
       let list = null;
