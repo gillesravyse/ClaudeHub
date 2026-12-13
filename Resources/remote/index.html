@@ -1232,8 +1232,9 @@ async function pollChat() {
   // What the Mac can show is in the state; a chat opened first thing needs it.
   if (!state) { try { state = await api('/api/state'); } catch { /* shown by api() */ } }
   let data;
+  const from = chat.next;
   try {
-    data = await api(`/api/tab?id=${encodeURIComponent(id)}&from=${chat.next}`);
+    data = await api(`/api/tab?id=${encodeURIComponent(id)}&from=${from}`);
   } catch (error) {
     if (error.status === 410 && chat?.id === id) {
       toast(error.message);
@@ -1241,9 +1242,15 @@ async function pollChat() {
     }
     return;
   }
-  if (!chat || chat.id !== id) return;
+  // A second look can set off while one is on its way, say right after a
+  // send: both bring the same new messages, which then showed twice. The one
+  // that comes back last, after the other moved on, is dropped.
+  if (!chat || chat.id !== id || chat.next !== from) return;
   const box = $('#messages');
-  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 150;
+  // Follows along when you are at the bottom and something new comes in;
+  // a look that brings nothing leaves the scroll alone.
+  const height = box.scrollHeight;
+  const atBottom = height - box.scrollTop - box.clientHeight < 40;
   if (data.tab.cursor) {
     // A Cursor chat has no transcript to read: its screen is the conversation.
     box.innerHTML = `<pre class="screen-inline">${esc(data.screen)}</pre>`;
@@ -1256,7 +1263,7 @@ async function pollChat() {
   renderChrome(data);
   renderSudo(data.tab);
   if (chat.first) restoreScroll(box);
-  else if (nearBottom) box.scrollTop = box.scrollHeight;
+  else if (atBottom && box.scrollHeight !== height) box.scrollTop = box.scrollHeight;
   chat.first = false;
 }
 
