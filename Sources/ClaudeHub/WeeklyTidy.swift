@@ -280,15 +280,16 @@ final class WeeklyTidy: ObservableObject {
 
     private struct TrashOutcome {
         var moved: [String] = []
+        var pinned: [String] = []
         var inTab: [String] = []
         var changed: [String] = []
         var failed: [String] = []
         var gone: [String] = []
     }
 
-    /// Moves chats to the Trash, but not one open in a tab, nor one with
-    /// something new in it since it was judged: that is not the chat that was
-    /// judged any more.
+    /// Moves chats to the Trash, but not one pinned since, nor one open in a
+    /// tab, nor one with something new in it since it was judged: that is not
+    /// the chat that was judged any more.
     private func trash(_ ids: [String]) -> TrashOutcome {
         var outcome = TrashOutcome()
         guard let store else { return outcome }
@@ -296,7 +297,9 @@ final class WeeklyTidy: ObservableObject {
         var sessions: [ClaudeSession] = []
         for id in ids {
             guard let session = byID[id] else { outcome.gone.append(id); continue }
-            if SessionStore.openSessionIDs.contains(id) {
+            if store.pinnedSessionIDs.contains(id) {
+                outcome.pinned.append(id)
+            } else if SessionStore.openSessionIDs.contains(id) {
                 outcome.inTab.append(id)
             } else if let judged = reviewed[id], judged != session.lastActivity.timeIntervalSince1970 {
                 outcome.changed.append(id)
@@ -480,6 +483,7 @@ final class WeeklyTidy: ObservableObject {
         }
         var lines = [outcome.moved.isEmpty ? "Nothing was moved to the Trash."
                                            : "Moved to the Trash: \(numbered(outcome.moved))."]
+        if !outcome.pinned.isEmpty { lines.append("Left alone, pinned: \(numbered(outcome.pinned)).") }
         if !outcome.inTab.isEmpty { lines.append("Left alone, open in a tab: \(numbered(outcome.inTab)).") }
         if !outcome.changed.isEmpty {
             lines.append("Left alone, new messages since the tidy read it: \(numbered(outcome.changed)).")
