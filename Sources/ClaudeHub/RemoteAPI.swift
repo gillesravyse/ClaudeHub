@@ -517,32 +517,66 @@ enum RemoteAPI {
     }
 
     /// Empties the prompt on the Mac, whatever is in it and wherever its
-    /// caret is: one Ctrl-C, which Claude Code takes as "clear the input" and
+    /// caret is.
+    ///
+    /// The screen first: Claude Code only rewrites the cells it thinks have
+    /// changed, so a row the terminal once fell out of step on keeps old
+    /// letters, and an empty prompt reads as text nobody can clear. ⌃L has
+    /// Claude Code paint the whole screen again, typed text included; what
+    /// was only left on the screen is gone, and nothing else changes.
+    ///
+    /// Then one Ctrl-C, which Claude Code takes as "clear the input" and
     /// keeps in its history. Only while Claude waits for you: while it works
     /// the same key stops it, and on an empty prompt two in a row quit, so it
-    /// is sent once and only over text that is there.
+    /// is sent once, only over text the fresh screen still shows, and not
+    /// again to the same session while Claude Code waits for the second.
     private static func clearDraft(_ tabID: String) -> HTTPResponse {
         let manager = TerminalManager.shared
         guard manager.draft(in: tabID) != nil else { return .json(["ok": true, "cleared": true]) }
-        switch manager.activity(of: tabID) {
+        if let refusal = waitsForMessage(tabID) { return refusal }
+        guard manager.press("\u{0c}", in: tabID) else {
+            return .error("This session is not running.", status: 409)
+        }
+        var response = HTTPResponse.json([:])
+        response.later = { reply in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                // Gone with the repaint: the prompt was empty all along.
+                guard let draft = manager.draft(in: tabID) else {
+                    return reply(.json(["ok": true, "cleared": true]))
+                }
+                if let refusal = waitsForMessage(tabID) { return reply(refusal) }
+                if let last = clearedAt[tabID], Date().timeIntervalSince(last) < 4 {
+                    return reply(.json(["ok": true, "cleared": false]))
+                }
+                guard manager.press("\u{03}", in: tabID) else {
+                    return reply(.error("This session is not running.", status: 409))
+                }
+                clearedAt[tabID] = Date()
+                // The prompt redraws a moment later; the answer says whether
+                // it did, and what it held.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    reply(.json(["ok": true, "cleared": manager.draft(in: tabID) == nil, "draft": draft]))
+                }
+            }
+        }
+        return response
+    }
+
+    /// When a session's prompt was last cleared from here: a second Ctrl-C
+    /// soon after the first would quit Claude Code if the prompt is empty.
+    private static var clearedAt: [String: Date] = [:]
+
+    /// Nil when the session waits for a message; otherwise the answer that
+    /// says why its prompt is not cleared from here now.
+    private static func waitsForMessage(_ tabID: String) -> HTTPResponse? {
+        switch TerminalManager.shared.activity(of: tabID) {
         case .idle, .finished:
-            break
+            return nil
         case .busy, .background:
             return .error("Claude is working. Clear it once it is done, or on the Mac.", status: 409)
         default:
             return .error("This session is not waiting for a message.", status: 409)
         }
-        guard manager.press("\u{03}", in: tabID) else {
-            return .error("This session is not running.", status: 409)
-        }
-        // The prompt redraws a moment later; the answer says whether it did.
-        var response = HTTPResponse.json([:])
-        response.later = { reply in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                reply(.json(["ok": true, "cleared": manager.draft(in: tabID) == nil]))
-            }
-        }
-        return response
     }
 
     // MARK: - Opening and starting

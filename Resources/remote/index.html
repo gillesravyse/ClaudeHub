@@ -1838,10 +1838,12 @@ $('#macDraft').addEventListener('click', (event) => {
 });
 async function takeMacDraft(what) {
   if (!chat) return;
-  const text = chat.macDraft;
+  let text = chat.macDraft;
   try {
-    const { cleared } = await api('/api/key', { id: chat.id, key: 'clear-draft' });
+    const { cleared, draft } = await api('/api/key', { id: chat.id, key: 'clear-draft' });
     if (!cleared) return toast('It is still there. Clear it on the Mac.');
+    // What the prompt held once the Mac had painted its screen again.
+    if (draft) text = macText(draft);
     if (what === 'use' && text) {
       // The message that went from here, with its pictures, if that is it.
       const mine = lastSent?.chat === chat.id && sameWords(lastSent.text) === sameWords(text) ? lastSent : null;
