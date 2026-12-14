@@ -236,6 +236,15 @@ final class SessionStore: ObservableObject {
     /// multi-gigabyte transcript.
     private static let cwdScanLimit = 32 * 1024 * 1024
 
+    /// Whether anything was ever said in a transcript. ClaudeHub's own
+    /// hidden session that reads the limits leaves one holding nothing but
+    /// `/usage`, in the folder of the latest project: it sat in the list as
+    /// "Session 3536115b", and came back after every delete while the probe
+    /// kept asking.
+    private static func holdsConversation(head: String, tail: String) -> Bool {
+        ["\"type\":\"user\"", "\"type\":\"assistant\""].contains { head.contains($0) || tail.contains($0) }
+    }
+
     private static func parseSession(file: URL, fallbackCwd: String? = nil) -> ClaudeSession? {
         let id = file.deletingPathExtension().lastPathComponent
         // Session transcripts are named by UUID; skip anything else (e.g. agent sidechains)
@@ -277,8 +286,10 @@ final class SessionStore: ObservableObject {
             ?? lastJSONString(in: tail, key: "aiTitle")
             ?? lastJSONString(in: head, key: "aiTitle")
             ?? firstUserPrompt(in: head)
-        guard let title = title ?? (named != nil ? "Session \(id.prefix(8))" : nil) else {
-            // No folder of its own and nothing to call it: an empty shell.
+        guard let title = title
+                ?? (named != nil && holdsConversation(head: head, tail: tail) ? "Session \(id.prefix(8))" : nil) else {
+            // No folder of its own and nothing to call it, or nothing ever
+            // said in it: an empty shell.
             return nil
         }
 
