@@ -71,7 +71,7 @@ enum RemoteAPI {
         case ("GET", "/api/push/key"): return .json(["key": RemotePush.shared.publicKey])
         case ("POST", "/api/push/subscribe"): return subscribe(request)
         case ("POST", "/api/push/unsubscribe"): return unsubscribe(request)
-        case ("POST", "/api/upload"): return upload(models, request)
+        case ("POST", "/api/upload"): return RemoteUploads.receive(request)
         case ("POST", "/api/transcribe"): return transcribe(request)
         default: return .notFound
         }
@@ -105,7 +105,7 @@ enum RemoteAPI {
                 // disk on every request, so a newer page can meet an app that
                 // has not been restarted yet, and it asks before it uses these.
                 "features": ["parts", "restart", "paste", "view", "snapshot", "suggest", "delete", "sudo", "sendNow", "keys",
-                             "clearDraft"]
+                             "clearDraft", "chunks"]
                     + (Dictation.isAvailable ? ["voice"] : [])]
         if let cursor = m.cursorUsage, cursor.isAvailable { state["cursor"] = cursorUsage(cursor) }
         return state
@@ -475,9 +475,7 @@ enum RemoteAPI {
         return png
     }
 
-    private static var uploadsRoot: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/ClaudeHub/uploads")
-    }
+    private static var uploadsRoot: URL { RemoteUploads.root }
 
     /// What a message may put into the terminal: text, line breaks and tabs.
     /// Escape and the other control characters would act as keystrokes — end
@@ -806,31 +804,6 @@ enum RemoteAPI {
 
     /// A file from the device, kept on this Mac; the answer is its path, which
     /// the web app puts in the message so Claude can open it.
-    private static func upload(_ m: Models, _ request: HTTPRequest) -> HTTPResponse {
-        guard !request.body.isEmpty else { return .error("The file is empty.", status: 400) }
-        let raw = request.headers["x-file-name"].flatMap { $0.removingPercentEncoding } ?? "upload"
-        let name = safeFileName(raw)
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        let fm = FileManager.default
-        let folder = uploadsRoot.appendingPathComponent(formatter.string(from: Date()))
-        do {
-            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-            var file = folder.appendingPathComponent(name)
-            var n = 1
-            let stem = (name as NSString).deletingPathExtension
-            let ext = (name as NSString).pathExtension
-            while fm.fileExists(atPath: file.path) {
-                n += 1
-                file = folder.appendingPathComponent(ext.isEmpty ? "\(stem)-\(n)" : "\(stem)-\(n).\(ext)")
-            }
-            try request.body.write(to: file)
-            return .json(["path": file.path, "name": file.lastPathComponent, "bytes": request.body.count])
-        } catch {
-            return .error("Could not save the file on the Mac: \(error.localizedDescription)", status: 500)
-        }
-    }
-
     /// Speech recorded in the web app, as text: written out on this Mac by
     /// whisper (see `Dictation`), for the page to put in the message box.
     private static func transcribe(_ request: HTTPRequest) -> HTTPResponse {
@@ -856,14 +829,6 @@ enum RemoteAPI {
     }
 
     /// Letters, digits, dot, dash and underscore; no folders, no hidden files.
-    private static func safeFileName(_ raw: String) -> String {
-        let base = (raw as NSString).lastPathComponent
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: ".-_"))
-        var cleaned = String(base.unicodeScalars.map { allowed.contains($0) ? Character($0) : "-" })
-        while cleaned.hasPrefix(".") { cleaned.removeFirst() }
-        if cleaned.count > 80 { cleaned = String(cleaned.suffix(80)) }
-        return cleaned.isEmpty ? "upload" : cleaned
-    }
 
     // MARK: - Notifications
 

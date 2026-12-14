@@ -2775,7 +2775,14 @@ let sending = false;
 
 async function send(force = false, now = false) {
   if (!chat || sending) return;
-  if (Object.values(held.items).some((item) => item.uploading)) return toast('Still uploading. One moment.');
+  const waiting = Object.keys(held.items).filter((key) => held.items[key].uploading);
+  if (waiting.length) {
+    const least = Math.min(...waiting.map((key) => uploads.get(uploadKey(chat.id, key))?.progress || 0));
+    return toast(least ? `Still uploading (${Math.floor(least * 100)}%). One moment.` : 'Still uploading. One moment.');
+  }
+  // A file's stand-in without its file would reach Claude as just its name.
+  const orphan = (input.value.match(HELD_PATTERN) || []).find((key) => key.startsWith('[File #') && !held.items[key]);
+  if (orphan) return toast(`${orphan} is not on the Mac. Take it out, or add the file again.`);
   const message = compose();
   if (!message) return;
   const button = $('#sendBtn');
@@ -3055,18 +3062,29 @@ $('#loginCode').addEventListener('input', (event) => {
 
 const HELD_PATTERN = /\[(?:Image|Pasted text|File) #\d+[^\]\n]*\]/g;
 let held = { next: 1, items: {} };   // items: stand-in → { kind, path, name, text, thumb, uploading }
+// Uploads still on their way from this page, by chat and stand-in; see holdFile.
+const PIECE = 4 * 1024 * 1024;
+const uploads = new Map();   // → { progress }
+const uploadKey = (chatId, key) => `${chatId}\n${key}`;
 const heldKey = (id) => 'claudehub-held:' + id;
 
 function loadHeld(id) {
   try { held = JSON.parse(localStorage.getItem(heldKey(id)) || 'null') || { next: 1, items: {} }; }
   catch { held = { next: 1, items: {} }; }
-  // An upload that was cut off by leaving the page never finished.
-  for (const [key, item] of Object.entries(held.items)) if (item.uploading) delete held.items[key];
+  // An upload still on its way from this page goes on; one that was cut off
+  // by leaving the page never finished, and its stand-in goes with it.
+  for (const [key, item] of Object.entries(held.items)) {
+    if (!item.uploading || uploads.has(uploadKey(id, key))) continue;
+    delete held.items[key];
+    input.value = input.value.replace(key + ' ', '').replace(key, '');
+    toast(`${item.name || 'A file'} did not reach the Mac. Add it again.`);
+  }
   pruneHeld();
 }
 function saveHeld() {
   if (!chat) return;
-  const settled = Object.fromEntries(Object.entries(held.items).filter(([, item]) => !item.uploading));
+  const settled = Object.fromEntries(Object.entries(held.items)
+    .filter(([key, item]) => !item.uploading || uploads.has(uploadKey(chat.id, key))));
   if (Object.keys(settled).length) {
     try { localStorage.setItem(heldKey(chat.id), JSON.stringify({ next: held.next, items: settled })); } catch { /* full */ }
   } else localStorage.removeItem(heldKey(chat.id));
@@ -3125,7 +3143,7 @@ function renderAttachments() {
     const label = item.kind === 'file' ? item.name : key.slice(1, -1);
     const title = item.kind === 'text' ? 'Paste it again, or tap here, to see the text itself' : (item.name || '');
     return `<div class="attachment${item.uploading ? ' uploading' : ''}${item.kind === 'text' ? ' text' : ''}" data-key="${esc(key)}" title="${esc(title)}">
-      ${lead}<span>${esc(item.uploading ? 'Uploading…' : label)}</span>
+      ${lead}<span>${esc(item.uploading ? uploadingLabel(key) : label)}</span>
       <button type="button" data-remove="${esc(key)}" aria-label="Remove">${icon('x')}</button></div>`;
   }).join('');
 }
@@ -3166,38 +3184,166 @@ function holdText(text) {
   saveDraft();
 }
 
+// ---------- Files on their way to the Mac. A file goes in pieces of a few
+// megabytes, one request each: over the bridge one big request had to be
+// whole within the proxy's limit and the relay's pace, and a recording of a
+// few dozen megabytes ended in a bare 404. A piece that gets lost is sent
+// again; the Mac says where to pick up. An upload goes on when another chat
+// is opened, and lands in the chat it was added to.
+
+
+function uploadingLabel(key) {
+  const progress = chat && uploads.get(uploadKey(chat.id, key))?.progress;
+  return progress ? `Uploading… ${Math.floor(progress * 100)}%` : 'Uploading…';
+}
+
+// One request with its body, and how far the body has gone. Gives the
+// status and the answer; throws only when the connection itself failed or
+// stopped moving.
+function sendPiece(headers, body, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/upload');
+    for (const [name, value] of Object.entries(headers)) xhr.setRequestHeader(name, value);
+    let moved = Date.now();
+    // The proxy takes the piece first and hands it on at the relay's pace,
+    // so a quiet minute is normal; two are not.
+    const watch = setInterval(() => { if (Date.now() - moved > 120000) xhr.abort(); }, 5000);
+    xhr.upload.onprogress = (event) => { moved = Date.now(); if (event.lengthComputable) onProgress(event.loaded); };
+    xhr.onload = () => {
+      let data = {};
+      try { data = JSON.parse(xhr.responseText); } catch { /* a proxy's page */ }
+      resolve({ status: xhr.status, data });
+    };
+    xhr.onerror = () => reject(new Error('Upload failed: no connection to the Mac'));
+    xhr.onabort = () => reject(new Error('Upload failed: it stopped moving'));
+    xhr.onloadend = () => clearInterval(watch);
+    xhr.send(body);
+  });
+}
+
+async function uploadInPieces(body, name, onProgress) {
+  const id = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
+  const total = body.size;
+  let offset = 0;
+  let misses = 0;
+  for (;;) {
+    let result;
+    try {
+      result = await sendPiece({
+        ...authHeaders(), 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(name),
+        'X-Upload-Id': id, 'X-Upload-Offset': String(offset), 'X-Upload-Total': String(total),
+      }, body.slice(offset, Math.min(offset + PIECE, total)), (loaded) => onProgress((offset + loaded) / total));
+    } catch (error) {
+      result = { status: 0, data: { error: error.message } };
+    }
+    const { status, data } = result;
+    if (status === 200 && data.path) return data;
+    if ((status === 200 || status === 409) && typeof data.received === 'number') {
+      if (status === 200) misses = 0;
+      else if (++misses > 6) throw new Error('Upload failed: the Mac and this page lost step');
+      offset = data.received;
+      onProgress(offset / total);
+      continue;
+    }
+    // Lost on the way, or the bridge refusing for a moment (it answers every
+    // refusal with a bare 404): again, a little later each time.
+    if ([0, 404, 429, 502, 503, 504].includes(status) && misses < 6) {
+      misses += 1;
+      await new Promise((done) => setTimeout(done, Math.min(1000 * 2 ** (misses - 1), 15000)));
+      continue;
+    }
+    throw new Error(data.error || `Upload failed (${status})`);
+  }
+}
+
+// A Mac that has not been restarted since pieces came in takes a file whole.
+async function uploadWhole(body, name, onProgress) {
+  const { status, data } = await sendPiece({
+    ...authHeaders(), 'X-File-Name': encodeURIComponent(name), 'Content-Type': body.type || 'application/octet-stream',
+  }, body, (loaded) => onProgress(loaded / body.size));
+  if (status !== 200 || !data.path) throw new Error(data.error || `Upload failed (${status})`);
+  return data;
+}
+
 async function holdFile(file) {
+  if (!chat) return;
   const image = file.type.startsWith('image/');
   const number = held.next++;
   // Each file is a stand-in straight away; it says "Uploading…" until it is on the Mac.
   const provisional = image ? `[Image #${number}]` : `[File #${number} ${cleanName(file.name)}]`;
+  const origin = chat.id;
+  const tracker = { progress: 0 };
+  uploads.set(uploadKey(origin, provisional), tracker);
   held.items[provisional] = { kind: image ? 'image' : 'file', name: file.name, uploading: true };
   insertAtCaret(provisional);
   renderAttachments();
+  saveDraft();
+  let shown = -1;
+  const onProgress = (progress) => {
+    tracker.progress = progress;
+    const percent = Math.floor(progress * 100);
+    if (percent === shown || chat?.id !== origin) return;
+    shown = percent;
+    const chip = [...document.querySelectorAll('#attachments [data-key]')].find((el) => el.dataset.key === provisional);
+    const label = chip?.querySelector(':scope > span:not(.kind)');
+    if (label) label.textContent = uploadingLabel(provisional);
+  };
   try {
     const body = image ? await shrink(file) : file;
-    const response = await fetch('/api/upload', {
-      method: 'POST',
-      headers: { ...authHeaders(), 'X-File-Name': encodeURIComponent(body.name || file.name || 'file'),
-                 'Content-Type': body.type || 'application/octet-stream' },
-      body,
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || `Upload failed (${response.status})`);
-    const item = held.items[provisional];
-    if (!item) return;   // taken out while it was uploading
-    Object.assign(item, { path: data.path, name: data.name, uploading: false });
-    if (image) item.thumb = await thumbnail(file);
+    const name = body.name || file.name || 'file';
+    const data = serverCan('chunks') ? await uploadInPieces(body, name, onProgress) : await uploadWhole(body, name, onProgress);
+    const done = { path: data.path, name: data.name, uploading: false };
+    if (image) done.thumb = await thumbnail(file);
+    uploads.delete(uploadKey(origin, provisional));
+    settleUpload(origin, provisional, done);
   } catch (error) {
-    // Gone again, stand-in and all: nothing to send.
-    delete held.items[provisional];
-    const at = input.value.indexOf(provisional);
-    if (at >= 0) input.setRangeText('', at, at + provisional.length + (input.value[at + provisional.length] === ' ' ? 1 : 0), 'end');
-    autosize();
-    toast(error.message || 'Upload failed');
+    uploads.delete(uploadKey(origin, provisional));
+    dropUpload(origin, provisional);
+    toast(`${file.name || 'The file'}: ${error.message || 'upload failed'}`);
   }
-  renderAttachments();
-  saveDraft();
+}
+
+// The file is on the Mac: the stand-in in the chat it was added to now
+// stands for it, whether that chat is open or not.
+function settleUpload(origin, key, done) {
+  if (chat?.id === origin) {
+    const item = held.items[key];
+    if (!item) return;   // taken out while it was uploading
+    Object.assign(item, done);
+    renderAttachments();
+    saveDraft();
+    return;
+  }
+  try {
+    const stored = JSON.parse(localStorage.getItem(heldKey(origin)) || 'null');
+    if (!stored?.items?.[key]) return;
+    Object.assign(stored.items[key], done);
+    localStorage.setItem(heldKey(origin), JSON.stringify(stored));
+  } catch { /* full */ }
+}
+
+// Gone again, stand-in and all: nothing to send.
+function dropUpload(origin, key) {
+  if (chat?.id === origin) {
+    delete held.items[key];
+    const at = input.value.indexOf(key);
+    if (at >= 0) input.setRangeText('', at, at + key.length + (input.value[at + key.length] === ' ' ? 1 : 0), 'end');
+    autosize();
+    renderAttachments();
+    saveDraft();
+    return;
+  }
+  try {
+    const stored = JSON.parse(localStorage.getItem(heldKey(origin)) || 'null');
+    if (stored?.items?.[key]) {
+      delete stored.items[key];
+      localStorage.setItem(heldKey(origin), JSON.stringify(stored));
+    }
+    const draftKey = 'claudehub-draft:' + origin;
+    const draft = localStorage.getItem(draftKey);
+    if (draft?.includes(key)) localStorage.setItem(draftKey, draft.replace(key + ' ', '').replace(key, ''));
+  } catch { /* full */ }
 }
 
 function cleanName(name) {

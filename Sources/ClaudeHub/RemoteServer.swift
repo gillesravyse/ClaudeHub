@@ -69,10 +69,14 @@ final class RemoteServer {
     private static let maxHead = 64 * 1024
     private static let maxConnections = 48
     /// A connection that has not sent a whole request by then is not going to.
+    /// An upload is held to it only while nothing comes in: over the bridge's
+    /// relay a big piece takes longer than this, and is still on its way.
     private static let requestTimeout: TimeInterval = 30
+    /// The most one upload request may take, however steadily it comes in.
+    private static let uploadTimeout: TimeInterval = 15 * 60
     /// An answer that takes a while (a recording written out, a picture of a
-    /// page) gets this long, counted from the start; after it, the
-    /// connection goes, answered or not.
+    /// page) gets this long, counted from when the request is in; after it,
+    /// the connection goes, answered or not.
     private static let answerTimeout: TimeInterval = 240
 
     /// Requests whose body is a file rather than JSON: they may be large, and
@@ -122,11 +126,21 @@ final class RemoteServer {
         }
         connection.start(queue: queue)
         let pending = Pending()
-        queue.asyncAfter(deadline: .now() + Self.requestTimeout) {
-            if !pending.complete { connection.cancel() }
-        }
-        queue.asyncAfter(deadline: .now() + Self.answerTimeout) { connection.cancel() }
+        watchReceiving(connection, pending: pending)
         read(connection, client: client, pending: pending)
+    }
+
+    /// Lets a request take as long as it keeps coming, up to its limit.
+    private func watchReceiving(_ connection: NWConnection, pending: Pending) {
+        queue.asyncAfter(deadline: .now() + 5) { [weak self] in
+            guard let self, !pending.complete else { return }
+            let now = Date()
+            let late = pending.isUpload
+                ? now.timeIntervalSince(pending.lastByte) > Self.requestTimeout
+                    || now.timeIntervalSince(pending.started) > Self.uploadTimeout
+                : now.timeIntervalSince(pending.started) > Self.requestTimeout
+            if late { connection.cancel() } else { self.watchReceiving(connection, pending: pending) }
+        }
     }
 
     /// The bytes of one request so far, in one place: passing a `Data` from
@@ -137,15 +151,23 @@ final class RemoteServer {
         var reserved = false
         /// All of it is in: from here on, only the answer is awaited.
         var complete = false
+        /// An upload, as its head says: its body may take a while.
+        var isUpload = false
+        let started = Date()
+        var lastByte = Date()
     }
 
     private func read(_ connection: NWConnection, client: String, pending: Pending) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] data, _, isComplete, error in
             guard let self else { return connection.cancel() }
-            if let data { pending.data.append(data) }
+            if let data, !data.isEmpty {
+                pending.data.append(data)
+                pending.lastByte = Date()
+            }
             switch Self.parse(pending, client: client) {
             case .complete(let request):
                 pending.complete = true
+                self.queue.asyncAfter(deadline: .now() + Self.answerTimeout) { connection.cancel() }
                 self.handler(request) { response in
                     self.queue.async { self.send(response, on: connection) }
                 }
@@ -229,6 +251,7 @@ final class RemoteServer {
         guard length >= 0 else { return .invalid }
         let upload = method == "POST" && takesRawBody(path)
         guard length <= (upload ? maxUpload : maxBody) else { return .tooLarge(upload: upload) }
+        pending.isUpload = upload
         let bodyStart = end.upperBound
         if !pending.reserved {
             pending.data.reserveCapacity(bodyStart + length)
@@ -258,6 +281,7 @@ final class RemoteServer {
         case 404: return "Not Found"
         case 409: return "Conflict"
         case 413: return "Payload Too Large"
+        case 507: return "Insufficient Storage"
         case 500: return "Internal Server Error"
         case 429: return "Too Many Requests"
         case 503: return "Service Unavailable"
