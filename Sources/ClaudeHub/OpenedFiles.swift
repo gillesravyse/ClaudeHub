@@ -425,7 +425,10 @@ enum OpenedFiles {
         // Claude often makes a picture again under the same name, and a kept
         // copy would show the one from before the fix. "Not changed" is a few
         // bytes; a page's pictures can be megabytes, slow over the bridge.
-        let tag = "\"\(size)-\(Int64(modified.timeIntervalSince1970 * 1000))\""
+        let isPage = htmlExtensions.contains(file.pathExtension.lowercased())
+        // A page carries a line of ours (see `escapeHandOff`): its tag says
+        // which, so a kept copy without it is not taken for this one.
+        let tag = "\"\(size)-\(Int64(modified.timeIntervalSince1970 * 1000))\(isPage ? "-esc1" : "")\""
         var headers = ["X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache",
                        "Referrer-Policy": "no-referrer", "ETag": tag, "Last-Modified": httpDate.string(from: modified)]
         let raster = imageExtensions.contains(ext) && ext != "heic" && ext != "heif"
@@ -451,9 +454,18 @@ enum OpenedFiles {
         if unchanged(request, tag: tag, modified: modified) {
             return HTTPResponse(status: 304, contentType: type, body: Data(), headers: headers)
         }
-        guard let data = try? Data(contentsOf: resolved) else { return nil }
+        guard var data = try? Data(contentsOf: resolved) else { return nil }
+        if isPage { data.append(escapeHandOff) }
         return HTTPResponse(status: 200, contentType: type, body: data, headers: headers)
     }
+
+    /// Once a page in the web app's viewer is clicked, the keys go to the
+    /// page, and Esc never reached the app around it. This line passes it on,
+    /// unless the page used it itself; opened in a tab of its own it does
+    /// nothing. Pages run with scripts allowed, so it runs like theirs.
+    private static let escapeHandOff = Data(("\n<script>addEventListener('keydown',function(e){"
+        + "if(e.key==='Escape'&&!e.defaultPrevented&&parent!==window)parent.postMessage({claudehub:'escape'},'*')"
+        + "});</script>\n").utf8)
 
     /// Whether the browser's kept copy is still this file. Its tag decides
     /// when it sends one, as it is finer than the date's whole seconds.

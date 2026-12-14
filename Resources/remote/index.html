@@ -256,6 +256,7 @@ textarea::placeholder { color: var(--muted); }
 .send .i { width: 17px; height: 17px; }
 .send:disabled { opacity: .4; }
 
+.overlay:focus { outline: none; }
 .overlay { position: fixed; inset: 0; background: var(--bg); z-index: 10; display: flex; flex-direction: column;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 .overlay pre { flex: 1; margin: 0; border-radius: 0; font-size: 11px; white-space: pre; }
@@ -650,7 +651,7 @@ body.wide .sheet .plain { display: none; }
   </form>
 </section>
 
-<div class="overlay" id="viewer" hidden>
+<div class="overlay" id="viewer" tabindex="-1" hidden>
   <header>
     <div class="titles"><h1 id="viewerTitle"></h1><div class="sub">Opened on the Mac</div></div>
     <a class="chip" id="viewerOpen" target="_blank" rel="noopener">New tab</a>
@@ -659,7 +660,7 @@ body.wide .sheet .plain { display: none; }
   <div class="viewer-body" id="viewerBody"></div>
 </div>
 
-<div class="overlay" id="screen" hidden>
+<div class="overlay" id="screen" tabindex="-1" hidden>
   <header>
     <div class="titles"><h1>Terminal</h1><div class="sub">What the Mac shows, read-only</div></div>
     <button class="chip" id="screenClose">Done</button>
@@ -1950,8 +1951,8 @@ $('#jump').addEventListener('click', () => {
   box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
 });
 
-$('#screenBtn').addEventListener('click', () => { $('#screen').hidden = false; tick(); });
-$('#screenClose').addEventListener('click', () => { $('#screen').hidden = true; });
+$('#screenBtn').addEventListener('click', () => { showOverlay($('#screen')); tick(); });
+$('#screenClose').addEventListener('click', () => { $('#screen').hidden = true; afterOverlay(); });
 
 // ---------- What Claude opened on the Mac: a card in the conversation for each
 // picture, page, PDF or local server, and a viewer to look at it here
@@ -2448,7 +2449,7 @@ async function openViewer(kind, name, urlPromise) {
   $('#viewerOpen').removeAttribute('href');
   body.className = 'viewer-body' + (kind === 'image' ? ' picture' : '');
   body.innerHTML = '';
-  $('#viewer').hidden = false;
+  showOverlay($('#viewer'));
   let url;
   try { url = await urlPromise; } catch (error) {
     closeViewer();
@@ -2470,9 +2471,34 @@ async function openViewer(kind, name, urlPromise) {
 function closeViewer() {
   $('#viewer').hidden = true;
   $('#viewerBody').innerHTML = '';
+  afterOverlay();
 }
 $('#viewerClose').addEventListener('click', closeViewer);
-document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && !$('#viewer').hidden) closeViewer(); });
+
+// A full-screen view takes the keys while it is open: Esc closes it, the way
+// Done does, and never reaches the message box behind it, where Esc stops
+// Claude. Focus goes to the view, out of the box.
+function showOverlay(overlay) {
+  overlay.hidden = false;
+  overlay.focus({ preventScroll: true });
+}
+function afterOverlay() {
+  if (fineKeyboard && chat && !$('#chat').hidden) input.focus({ preventScroll: true });
+}
+window.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  const open = !$('#viewer').hidden ? 'viewer' : !$('#screen').hidden ? 'screen' : null;
+  if (!open) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (open === 'viewer') closeViewer();
+  else { $('#screen').hidden = true; afterOverlay(); }
+}, true);
+// A page in the viewer has the keys once it is clicked; it passes Esc on.
+window.addEventListener('message', (event) => {
+  const frame = $('#viewerBody iframe');
+  if (frame && event.source === frame.contentWindow && event.data?.claudehub === 'escape') closeViewer();
+});
 
 // ---------- sudo: Claude ran a command as administrator, and the Mac asks
 // you for its password. It is sealed for the Mac before it leaves this device,
