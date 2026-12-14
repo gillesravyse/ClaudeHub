@@ -23,7 +23,8 @@ enum RemoteAPI {
         if request.method == "GET", request.path.hasPrefix("/v/") {
             return OpenedFiles.serve(request) ?? .notFound
         }
-        let staticFiles: Set<String> = ["/", "/index.html", "/manifest.webmanifest", "/icon.png", "/sw.js"]
+        let staticFiles: Set<String> = ["/", "/index.html", "/manifest.webmanifest", "/icon.png", "/icon-192.png",
+                                        "/icon-512.png", "/sw.js"]
         if request.method == "GET", staticFiles.contains(request.path) {
             // Behind the bridge, nothing shows without the device's cookie.
             if RemoteAccess.isBridge(request),
@@ -31,8 +32,8 @@ enum RemoteAPI {
                 return .notFound
             }
             switch request.path {
-            case "/manifest.webmanifest": return manifest()
-            case "/icon.png": return icon()
+            case "/manifest.webmanifest": return manifest(request, remote: remote)
+            case "/icon.png", "/icon-192.png", "/icon-512.png": return icon(request.path)
             case "/sw.js": return serviceWorker()
             default: return page()
             }
@@ -49,7 +50,8 @@ enum RemoteAPI {
         guard let store = remote.store, let tabs = remote.tabs, let accounts = remote.accounts else {
             return .error("ClaudeHub has no window open on the Mac.", status: 503)
         }
-        let models = Models(remote: remote, store: store, tabs: tabs, accounts: accounts, usage: remote.usage)
+        let models = Models(remote: remote, store: store, tabs: tabs, accounts: accounts, usage: remote.usage,
+                            cursorUsage: remote.cursorUsage)
 
         switch (request.method, request.path) {
         case ("GET", "/api/state"): return .json(state(models))
@@ -81,6 +83,7 @@ enum RemoteAPI {
         let tabs: TabsModel
         let accounts: AccountStore
         let usage: UsageStore?
+        let cursorUsage: CursorUsageStore?
     }
 
     // MARK: - Overview
@@ -95,7 +98,8 @@ enum RemoteAPI {
                 return a != b ? a < b : lhs.offset < rhs.offset
             }
             .map { describe($0.element) }
-        return ["tabs": chats, "sessions": sessions(m), "accounts": accounts(m),
+        var state: [String: Any] = [
+                "tabs": chats, "sessions": sessions(m), "accounts": accounts(m),
                 "mac": RemoteAccess.computerName,
                 // What this build of the server takes. The page is read from
                 // disk on every request, so a newer page can meet an app that
@@ -103,6 +107,22 @@ enum RemoteAPI {
                 "features": ["parts", "restart", "paste", "view", "snapshot", "suggest", "delete", "sudo", "sendNow", "keys",
                              "clearDraft"]
                     + (Dictation.isAvailable ? ["voice"] : [])]
+        if let cursor = m.cursorUsage, cursor.isAvailable { state["cursor"] = cursorUsage(cursor) }
+        return state
+    }
+
+    /// Cursor's plan, as the Mac's sidebar shows it: the weekly pool its own
+    /// models draw on, and everything outside it. The page decides when it is
+    /// worth a line; the account sheet always has it.
+    private static func cursorUsage(_ cursor: CursorUsageStore) -> [String: Any] {
+        var value: [String: Any] = [
+            "label": cursor.planName.map { "Cursor \($0)" } ?? "Cursor",
+            "pool": window(cursor.included),
+            "other": window(cursor.other),
+            "models": CursorUsageStore.includedModels,
+        ]
+        if let problem = cursor.problem { value["problem"] = problem }
+        return value
     }
 
     /// Every recent conversation in one list, open in a tab or not: what the
@@ -920,33 +940,67 @@ enum RemoteAPI {
         return try? Data(contentsOf: source)
     }
 
-    private static func manifest() -> HTTPResponse {
-        // No start_url: the app opens where it was added from, which is the
-        // address that carries the pairing code.
+    private static func manifest(_ request: HTTPRequest, remote: RemoteAccess) -> HTTPResponse {
+        // Where the installed app opens: the device link it was added from,
+        // read back off the cookie that link set, so a phone's Home Screen
+        // app still starts with its code. Chrome installs nothing without a
+        // start_url at all. The id stays "/", so a new pairing code is the
+        // same app with a new start, not a second app. No scope: it stays
+        // what it was, the device link's folder, so what the viewer opens
+        // still leaves the app as before.
+        let cookie = RemoteAccess.cookie(RemoteAccess.isBridge(request) ? "__Host-ch_device" : "ch_device",
+                                         in: request)
+        let start = remote.holdsCurrentCode(cookie) ? "/p/\(cookie ?? "")" : "/"
         let manifest: [String: Any] = [
             "name": "ClaudeHub", "short_name": "ClaudeHub", "display": "standalone",
+            "id": "/", "start_url": start,
             "background_color": "#1e1e1e", "theme_color": "#1e1e1e",
-            "icons": [["src": "/icon.png", "sizes": "180x180", "type": "image/png"]],
+            "icons": [
+                ["src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"],
+                ["src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"],
+            ],
         ]
         var response = HTTPResponse.json(manifest)
         response.contentType = "application/manifest+json"
         return response
     }
 
-    private static func icon() -> HTTPResponse {
-        guard let data = iconData else { return .error("No icon", status: 404) }
+    private static func icon(_ path: String) -> HTTPResponse {
+        let data: Data?
+        switch path {
+        case "/icon-512.png": data = largeIcon
+        case "/icon-192.png": data = smallIcon
+        default: data = homeScreenIcon
+        }
+        guard let data else { return .error("No icon", status: 404) }
         return HTTPResponse(status: 200, contentType: "image/png", body: data)
     }
 
-    private static let iconData: Data? = {
-        let size = NSSize(width: 180, height: 180)
-        let image = NSImage(size: size)
-        image.lockFocus()
-        NSColor(calibratedWhite: 0.118, alpha: 1).setFill()
-        NSRect(origin: .zero, size: size).fill()
-        NSApp.applicationIconImage.draw(in: NSRect(origin: .zero, size: size))
-        image.unlockFocus()
-        guard let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff) else { return nil }
+    /// The iPhone's Home Screen icon: iOS fills a see-through corner with
+    /// black, so it gets the window's own dark behind it.
+    private static let homeScreenIcon = iconPNG(side: 180, background: NSColor(calibratedWhite: 0.118, alpha: 1))
+    /// An installed app on a computer, and the tab's icon: the app's own
+    /// shape and margins, with nothing behind them, as in the Dock.
+    private static let largeIcon = iconPNG(side: 512, background: nil)
+    private static let smallIcon = iconPNG(side: 192, background: nil)
+
+    /// Drawn at exactly `side` pixels, whatever the screen's scale: a browser
+    /// checks the size a manifest declares against the picture it gets.
+    private static func iconPNG(side: Int, background: NSColor?) -> Data? {
+        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side,
+                                            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+              let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return nil }
+        bitmap.size = NSSize(width: side, height: side)
+        let rect = NSRect(x: 0, y: 0, width: side, height: side)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        if let background {
+            background.setFill()
+            rect.fill()
+        }
+        NSApp.applicationIconImage.draw(in: rect)
+        NSGraphicsContext.restoreGraphicsState()
         return bitmap.representation(using: .png, properties: [:])
-    }()
+    }
 }

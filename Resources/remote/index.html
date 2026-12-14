@@ -10,6 +10,7 @@
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#1e1e1e" media="(prefers-color-scheme: dark)">
 <link rel="apple-touch-icon" href="/icon.png">
+<link rel="icon" type="image/png" href="/icon-192.png">
 <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
 <title>ClaudeHub</title>
 <style>
@@ -278,7 +279,7 @@ body.wide .sheet:not([hidden]) .sheet-card { animation: none; }
 /* Limits, drawn the way the Mac's sidebar draws them: label, bar, share used,
    and when the window resets. One grid, so every account lines up. */
 .meter {
-  display: grid; grid-template-columns: 36px minmax(48px, 1fr) 34px 10.5em; gap: 5px 10px;
+  display: grid; grid-template-columns: minmax(36px, max-content) minmax(48px, 1fr) 34px 10.5em; gap: 5px 10px;
   align-items: center; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums;
 }
 .meter .pct { font-weight: 600; text-align: right; color: var(--c); }
@@ -288,7 +289,8 @@ body.wide .sheet:not([hidden]) .sheet-card { animation: none; }
 
 .account { display: block; width: 100%; text-align: left; padding: 10px 10px 11px; border-radius: 10px; transition: background-color .12s; }
 .account + .account { margin-top: 2px; }
-@media (hover: hover) { .account:not(.active):hover { background: var(--hover); } }
+@media (hover: hover) { .account:not(.active):not(.static):hover { background: var(--hover); } }
+.account.static { cursor: default; margin-top: 10px; padding-top: 12px; border-top: 1px solid var(--line); border-radius: 0; }
 .account.active { background: var(--selected); cursor: default; }
 .account .name { display: flex; align-items: center; gap: 8px; font-size: 14.5px; font-weight: 500; margin-bottom: 7px; }
 .account .label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1220,8 +1222,10 @@ let accountOrder = null;
 
 // Two windows, drawn as the Mac's sidebar draws them. When a window resets
 // is only said while it is in use: an empty one has nothing to give back.
-function meter(account) {
-  const rows = [['5h', account.session], ['Week', account.week]].map(([label, window]) => {
+// `extra` adds rows in the same grid, so they line up with these.
+function meter(account, extra = []) {
+  const windows = account ? [['5h', account.session], ['Week', account.week]] : [];
+  const rows = [...windows, ...extra].map(([label, window]) => {
     const p = window?.percent;
     const color = !p ? 'var(--muted)' : p >= 85 ? 'var(--red)' : p >= 60 ? 'var(--orange)' : 'var(--green)';
     const reset = p > 0 ? resetsIn(window) : '';
@@ -1246,6 +1250,16 @@ function shownAccount() {
   return own && own !== active ? { account: own, own: true } : { account: active, own: false };
 }
 
+// Cursor's weekly pool (Grok and Composer) earns a line under the list only
+// when it matters right now: a Cursor chat is open, or the pool runs low.
+// The account sheet always has it.
+function cursorInFooter() {
+  const pool = state?.cursor?.pool;
+  if (!pool) return null;
+  const inCursorChat = chat && !$('#chat').hidden && chat.account === 'Cursor';
+  return inCursorChat || (pool.percent ?? 0) >= 70 ? pool : null;
+}
+
 function renderUsage() {
   if (!state) return;
   const button = $('#accountChip');
@@ -1255,7 +1269,8 @@ function renderUsage() {
   const best = state.accounts.find((a) => a.best);
   const hint = !best ? '' : best === shown ? '<span class="most">Most room</span>'
     : `<span class="most">Most room: ${esc(best.label)}</span>`;
-  const html = meter(shown)
+  const cursor = cursorInFooter();
+  const html = meter(shown, cursor ? [['Cursor', cursor]] : [])
     + `<span class="who">${icon('user')}<b>${esc(shown.label)}</b>${own ? '<span class="own">this chat</span>' : ''}${hint}</span>`;
   if (button.dataset.html !== html) { button.innerHTML = html; button.dataset.html = html; }
 }
@@ -1271,10 +1286,24 @@ function renderAccounts(reorder = false) {
       ${account.problem
         ? `<span class="problem" title="${esc(account.problem)}">${esc(account.problemShort || 'Token rejected')}</span>`
         : meter(account)}
-    </button>`).join('');
+    </button>`).join('') + cursorSheetBlock();
   // Only when something changed: a list rebuilt under the pointer can swallow a click.
   const list = $('#accountList');
   if (list.dataset.html !== html) { list.innerHTML = html; list.dataset.html = html; }
+}
+
+// Not an account to pick: Cursor's plan, read off the Mac, with what it
+// covers on hover.
+function cursorSheetBlock() {
+  const cursor = state?.cursor;
+  if (!cursor) return '';
+  const about = `Week: the pool your plan includes, which ${cursor.models} draw on. Other: every other model.`;
+  return `<div class="account static" title="${esc(about)}">
+      <span class="name"><span class="label">${esc(cursor.label)}</span></span>
+      ${cursor.problem
+        ? `<span class="problem">${esc(cursor.problem)}</span>`
+        : meter(null, [['Week', cursor.pool], ['Other', cursor.other]])}
+    </div>`;
 }
 
 $('#accountChip').addEventListener('click', () => {

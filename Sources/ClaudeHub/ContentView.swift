@@ -277,7 +277,8 @@ struct ContentView: View {
             usage.startPolling { store.projects.first?.path }
             cursorUsage.start()
             // Starts serving the phone, if remote access is on.
-            RemoteAccess.shared.attach(store: store, tabs: tabs, accounts: accounts, usage: usage)
+            RemoteAccess.shared.attach(store: store, tabs: tabs, accounts: accounts, usage: usage,
+                                      cursorUsage: cursorUsage)
             TerminalManager.shared.accounts = accounts
             // Sunday morning's review of quiet conversations, if it is on.
             WeeklyTidy.shared.attach(store: store, tabs: tabs)

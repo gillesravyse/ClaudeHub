@@ -66,6 +66,7 @@ final class RemoteAccess: ObservableObject {
     private(set) weak var tabs: TabsModel?
     private(set) weak var accounts: AccountStore?
     private(set) weak var usage: UsageStore?
+    private(set) weak var cursorUsage: CursorUsageStore?
 
     private let defaults = UserDefaults.standard
     private var server: RemoteServer?
@@ -108,12 +109,14 @@ final class RemoteAccess: ObservableObject {
 
     /// The window's stores, handed over once it exists. The server waits for
     /// them: without them there is nothing to serve.
-    func attach(store: SessionStore, tabs: TabsModel, accounts: AccountStore, usage: UsageStore) {
+    func attach(store: SessionStore, tabs: TabsModel, accounts: AccountStore, usage: UsageStore,
+                cursorUsage: CursorUsageStore) {
         guard self.store == nil else { return }
         self.store = store
         self.tabs = tabs
         self.accounts = accounts
         self.usage = usage
+        self.cursorUsage = cursorUsage
         apply()
     }
 
@@ -251,6 +254,13 @@ final class RemoteAccess: ObservableObject {
         let key = Self.clientKey(request)
         Self.count(key, in: &failures, now: Date())
         return false
+    }
+
+    /// Whether a device's cookie still holds today's code, without counting
+    /// it as an attempt: for the files a paired page asks for on its own.
+    func holdsCurrentCode(_ code: String?) -> Bool {
+        guard let code, !code.isEmpty else { return false }
+        return Self.same(code, pairingCode)
     }
 
     /// Signs a paired device in with a code from the authenticator: a new
