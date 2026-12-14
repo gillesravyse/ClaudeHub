@@ -134,7 +134,7 @@ enum RemoteAPI {
                 item["account"] = open["account"]
                 item["cursor"] = tab.isCursor
                 if let limit = open["limit"] { item["limit"] = limit }
-                if let since = manager.workingSince(of: tab.id) { item["workingSince"] = since.timeIntervalSince1970 }
+                if let since = open["workingSince"] { item["workingSince"] = since }
                 if let finished = manager.finishedAt(tab.id)?.timeIntervalSince1970,
                    finished > (item["last"] as? Double ?? 0) {
                     item["last"] = finished
@@ -199,6 +199,8 @@ enum RemoteAPI {
         }
         if let session = tab.sessionID { info["session"] = session }
         if let at = manager.finishedAt(tab.id) { info["finishedAt"] = at.timeIntervalSince1970 }
+        // For "Working · 3m 12s" when the screen has no timer to read.
+        if let since = manager.workingSince(of: tab.id) { info["workingSince"] = since.timeIntervalSince1970 }
         if let notice = manager.limitNotices[tab.id] { info["limit"] = notice }
         // On another account than the one picked now: the page offers to move it.
         if manager.runsOnOtherAccount(tab) {

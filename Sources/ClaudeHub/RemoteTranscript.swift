@@ -206,6 +206,8 @@ enum RemoteTranscript {
                 let name = agentName(id, in: agents) ?? (result["description"] as? String) ?? "Agent"
                 var extra: [String: Any] = ["event": "finished"]
                 if let ms = (result["totalDurationMs"] as? NSNumber)?.doubleValue { extra["duration"] = ms / 1000 }
+                if let tokens = (result["totalTokens"] as? NSNumber)?.intValue, tokens > 0 { extra["tokens"] = tokens }
+                if let tools = (result["totalToolUseCount"] as? NSNumber)?.intValue { extra["tools"] = tools }
                 add("agent", "Agent \"\(name)\" finished", extra)
             }
             if let text = message["content"] as? String {
@@ -384,7 +386,11 @@ enum RemoteTranscript {
                     : summary.hasSuffix(" finished") ? "finished"
                     : status == "killed" || status == "stopped" ? "stopped" : "update",
             ]
-            if let ms = tag("duration_ms", in: raw).flatMap(Double.init) { extra["duration"] = ms / 1000 }
+            if let ms = usageNumber("duration_ms", in: raw) { extra["duration"] = ms / 1000 }
+            if let tokens = usageNumber("subagent_tokens", in: raw) ?? usageNumber("total_tokens", in: raw), tokens > 0 {
+                extra["tokens"] = Int(tokens)
+            }
+            if let tools = usageNumber("tool_uses", in: raw) { extra["tools"] = Int(tools) }
             return ("agent", clip(summary, 240), extra)
         }
         guard let open = raw.range(of: "<agent-message"),
@@ -451,6 +457,7 @@ enum RemoteTranscript {
             ]
             if waiting { item["doing"] = "waiting on its own background work" }
             else if let doing = step.doing { item["doing"] = doing }
+            if let tokens = step.tokens { item["tokens"] = tokens }
             list.append(item)
         }
         return list.sorted { ($0["since"] as? Double ?? 0) < ($1["since"] as? Double ?? 0) }
@@ -492,19 +499,29 @@ enum RemoteTranscript {
     /// last word decides: a tool call, or a tool's result it has yet to answer,
     /// is work; a turn ended ("end_turn") is not; a notice or a line of text
     /// from the last two minutes is work just begun or about to go on.
-    private static func agentStep(of file: URL, now: Date) -> (working: Bool, doing: String?) {
-        guard let handle = try? FileHandle(forReadingFrom: file) else { return (false, nil) }
+    /// `tokens`: what its last answer read and wrote, see `tokens(in:)`.
+    private static func agentStep(of file: URL, now: Date) -> (working: Bool, doing: String?, tokens: Int?) {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return (false, nil, nil) }
         defer { try? handle.close() }
         let size = (try? handle.seekToEnd()) ?? 0
         try? handle.seek(toOffset: size > 98_304 ? size - 98_304 : 0)
-        guard let data = try? handle.readToEnd() else { return (false, nil) }
+        guard let data = try? handle.readToEnd() else { return (false, nil, nil) }
         func toolLine(_ block: [String: Any]) -> String {
             let name = block["name"] as? String ?? "Tool"
             let what = detail(of: name, block["input"] as? [String: Any] ?? [:])
             return what.isEmpty ? displayName(name) : "\(displayName(name)) · \(clip(what, 90))"
         }
+        let lines = data.split(separator: 0x0A)
+        var tokens: Int?
+        for line in lines.reversed() where line.range(of: assistantMark) != nil {
+            guard let object = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
+                  let message = object["message"] as? [String: Any],
+                  let count = Self.tokens(in: message["usage"] as? [String: Any]) else { continue }
+            tokens = count
+            break
+        }
         var answering = false   // its last word was a tool's result
-        for line in data.split(separator: 0x0A).reversed()
+        for line in lines.reversed()
         where line.range(of: assistantMark) != nil || line.range(of: userMark) != nil {
             guard let object = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
                   let type = object["type"] as? String, type == "assistant" || type == "user",
@@ -516,15 +533,34 @@ enum RemoteTranscript {
                 if blocks.contains(where: { $0["type"] as? String == "tool_result" }) { answering = true; continue }
                 if answering { continue }
                 // A notice or a message for it: work only if it just came.
-                return (fresh, fresh ? "reading a notice" : nil)
+                return (fresh, fresh ? "reading a notice" : nil, tokens)
             }
-            if let use = blocks.last(where: { $0["type"] as? String == "tool_use" }) { return (true, toolLine(use)) }
-            if answering { return (true, nil) }
+            if let use = blocks.last(where: { $0["type"] as? String == "tool_use" }) { return (true, toolLine(use), tokens) }
+            if answering { return (true, nil, tokens) }
             let ended = message["stop_reason"] as? String == "end_turn"
             let said = blocks.compactMap { ($0["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty }.last
-            return (!ended && fresh, said.map { clip($0, 100) })
+            return (!ended && fresh, said.map { clip($0, 100) }, tokens)
         }
-        return (false, nil)
+        return (false, nil, tokens)
+    }
+
+    /// An agent's tokens as the terminal counts them when it is done ("Done
+    /// (4 tool uses · 57.6k tokens · 1m 8s)"): all that its last answer read
+    /// and wrote. Every line of one answer carries the same count; a line
+    /// Claude Code wrote itself carries none, and gives nil.
+    private static func tokens(in usage: [String: Any]?) -> Int? {
+        guard let usage else { return nil }
+        let total = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"]
+            .reduce(0) { $0 + ((usage[$1] as? NSNumber)?.intValue ?? 0) }
+        return total > 0 ? total : nil
+    }
+
+    /// A number out of a notice's usage: `<tool_uses>12</tool_uses>`, or
+    /// `tool_uses: 12` as some notices write it.
+    private static func usageNumber(_ name: String, in raw: String) -> Double? {
+        if let value = tag(name, in: raw).flatMap(Double.init) { return value }
+        guard let range = raw.range(of: "\(name): ") else { return nil }
+        return Double(raw[range.upperBound...].prefix { $0.isNumber })
     }
 
     private static func isoDate(_ text: String) -> Date? {

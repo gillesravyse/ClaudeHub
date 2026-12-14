@@ -205,6 +205,7 @@ pre code { background: none; padding: 0; font-size: inherit; }
 
 .status { display: flex; align-items: center; gap: 8px; padding: 4px 24px 6px; font-size: 13px; color: var(--muted); flex: none; min-height: 30px; }
 .status .grow { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.status .spent, .agent-now .since { font-variant-numeric: tabular-nums; }
 .status .warn { color: var(--red); }
 .status button.start { color: var(--accent); font-weight: 600; }
 
@@ -1618,11 +1619,16 @@ function renderChrome(data) {
   if (!$('#screen').hidden) $('#screenText').textContent = data.screen;
 
   const a = ACTIVITY[tab.activity] || ACTIVITY.stopped;
-  let text = esc(a.label);
-  if (tab.limit) text = `<span class="warn">${esc(tab.limit)}</span>`;
-  else if (tab.moveTo) text += ` · on ${esc(tab.account)}`;
   const canStart = tab.activity === 'stopped' || tab.activity === 'dead';
   const working = tab.activity === 'busy' || tab.activity === 'background';
+  let text = esc(a.label);
+  // Tokens are those of the answer being written: once only agents are at
+  // work, theirs are in the list under this line.
+  if (tab.activity !== 'busy' || chat.id !== tab.id) chat.tokens = '';
+  const spent = working ? workMeter(tab, data.screen) : '';
+  if (spent) text += ` · <span class="spent">${esc(spent)}</span>`;
+  if (tab.limit) text = `<span class="warn">${esc(tab.limit)}</span>`;
+  else if (tab.moveTo) text += ` · on ${esc(tab.account)}`;
   chat.activity = tab.activity;
   chat.account = tab.account;
   // Claude Code's hint while messages wait in its queue is drawn the same
@@ -1954,10 +1960,46 @@ const OPENED = {
 
 // How long something took: "47s", "3m 12s", "1h 19m".
 function duration(seconds) {
-  const s = Math.round(seconds);
+  const s = Math.max(0, Math.round(seconds));
   if (s < 60) return `${s}s`;
   if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
   return `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`;
+}
+
+// A token count as the terminal writes it: "884", "57.6k", "1.2M".
+function tokenCount(n) {
+  if (!(n > 0)) return '';
+  if (n < 1000) return String(Math.round(n));
+  if (n < 1e6) return `${(n / 1000).toFixed(1)}k`;
+  return `${(n / 1e6).toFixed(1)}M`;
+}
+
+// The timer Claude Code keeps under the answer it is writing, the bottom one
+// on the Mac's screen: "✳ Simmering… (running Stop hook · 1m 8s · ↓ 884
+// tokens · thinking)" gives { time: '1m 8s', tokens: '↓ 884 tokens' }.
+function spinnerOnScreen(screen) {
+  const lines = (screen || '').split('\n');
+  for (let at = lines.length - 1; at >= 0; at -= 1) {
+    const line = lines[at].match(/^\s*\S\s+[^()]*…\s*\(([^()]*)\)\s*$/);
+    if (!line) continue;
+    const parts = line[1].split(/\s+·\s+/).map((part) => part.trim());
+    const time = parts.find((part) => /\d/.test(part) && /^(?:\d+h\s*)?(?:\d+m\s*)?(?:\d+s)?$/.test(part));
+    const tokens = parts.find((part) => /^[↑↓]\s*[\d.,]+\s*[kKmM]?\s+tokens$/.test(part));
+    if (time || tokens) return { time: time || '', tokens: tokens || '' };
+  }
+  return null;
+}
+
+// How long Claude has been at it and what it has written so far, as the
+// Mac's terminal says it: "3m 12s · ↓ 8.1k tokens". Without a timer on the
+// screen (only agents at work, a frame half drawn), the time comes from the
+// Mac, and while the answer goes on the tokens last read stay.
+function workMeter(tab, screen) {
+  const spin = spinnerOnScreen(screen);
+  if (spin?.tokens) chat.tokens = spin.tokens;
+  const since = tab.workingSince ?? (state?.sessions || []).find((item) => item.tab === tab.id)?.workingSince;
+  const time = spin?.time || (since ? duration(Date.now() / 1000 - since) : '');
+  return [time, chat.tokens].filter(Boolean).join(' · ');
 }
 // Each agent is one card that keeps itself up to date, as in T3 Code: what it
 // is called, how it is doing, and once done, its report under it. Something
@@ -2008,7 +2050,8 @@ function addAgent(box, entry) {
   if (wake) box.insertAdjacentHTML('beforeend', wake);
   const card = agentCard(box, name, entry.ts);
   const log = (html) => card.querySelector('.agent-log').insertAdjacentHTML('beforeend', `<div>${html}</div>`);
-  const took = entry.duration ? ` · ${duration(entry.duration)}` : '';
+  const took = (entry.duration ? ` · ${duration(entry.duration)}` : '')
+    + (entry.tokens ? ` · ${tokenCount(entry.tokens)} tokens` : '');
   switch (entry.event) {
     case 'sent':
       // Sent something after it was done: that sets it to work again.
@@ -2038,8 +2081,9 @@ function renderAgents(list) {
   const rows = (list || []).slice(0, 5).map((agent) => {
     const waiting = /waiting on its own background work/.test(agent.doing || '');
     const quiet = now - (agent.lastAt || now);
-    const when = waiting ? '' : quiet > 600 ? `quiet ${Math.floor(quiet / 60)} min`
-      : agent.since ? workingFor(agent.since) : '';
+    const when = [waiting ? '' : quiet > 600 ? `quiet ${Math.floor(quiet / 60)} min`
+      : agent.since ? duration(now - agent.since) : '',
+    agent.tokens ? `${tokenCount(agent.tokens)} tokens` : ''].filter(Boolean).join(' · ');
     return `<div class="agent-now"><span class="dot${waiting ? '' : ' pulse'}" style="--c:${waiting ? 'var(--grey)' : 'var(--orange)'}"></span>`
       + `<b>${esc(agent.name)}</b><span class="doing">${esc(agent.doing || agent.kind || '')}</span>`
       + `<span class="since">${esc(when)}</span></div>`;
