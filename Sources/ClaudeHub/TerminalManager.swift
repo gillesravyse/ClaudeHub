@@ -829,10 +829,22 @@ final class TerminalManager: NSObject, ObservableObject {
             updateDockBadge()
         }
         restoreDrafts()
-        if next.values.contains(where: \.pulses) {
+        // The dots breathe for whoever is looking. With no window in sight,
+        // each breath was still an animation the sidebar repainted frame by
+        // frame, for as long as any session worked.
+        if Self.windowInSight, next.values.contains(where: \.pulses) {
             PulseClock.shared.blink()
         } else {
             PulseClock.shared.stop()
+        }
+    }
+
+    /// Whether any of ClaudeHub's windows can be seen at all: not on another
+    /// desktop, minimised, hidden or wholly covered. The menu bar's own
+    /// windows have no title bar and do not count.
+    static var windowInSight: Bool {
+        NSApp.windows.contains { window in
+            window.isVisible && window.styleMask.contains(.titled) && window.occlusionState.contains(.visible)
         }
     }
 

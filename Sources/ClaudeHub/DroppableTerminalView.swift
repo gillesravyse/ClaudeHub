@@ -45,6 +45,61 @@ final class DroppableTerminalView: LocalProcessTerminalView {
         return types
     }()
 
+    // MARK: Drawing nobody sees
+
+    /// A repaint asked for while the window could not be seen, owed for when
+    /// it can.
+    private var owesRedraw = false
+
+    /// Whether drawing now would be for nobody: the window is on another
+    /// desktop, minimised, hidden or wholly covered. A terminal outside any
+    /// window draws nothing anyway.
+    private var drawsForNobody: Bool {
+        guard let window else { return false }
+        return !window.occlusionState.contains(.visible)
+    }
+
+    /// Claude Code redraws its spinner many times a second, and AppKit paints
+    /// every one of those frames into a window nobody can see. With the
+    /// sessions followed from the web app, that was most of what ClaudeHub
+    /// itself cost: the repaint is held until the window shows again, and
+    /// then done once, whole.
+    override func setNeedsDisplay(_ invalidRect: NSRect) {
+        if drawsForNobody {
+            owesRedraw = true
+            return
+        }
+        super.setNeedsDisplay(invalidRect)
+    }
+
+    override var needsDisplay: Bool {
+        get { super.needsDisplay }
+        set {
+            if newValue, drawsForNobody {
+                owesRedraw = true
+                return
+            }
+            super.needsDisplay = newValue
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification,
+                                                  object: nil)
+        guard let window else { return }
+        NotificationCenter.default.addObserver(self, selector: #selector(windowVisibilityChanged),
+                                               name: NSWindow.didChangeOcclusionStateNotification,
+                                               object: window)
+        windowVisibilityChanged()
+    }
+
+    @objc private func windowVisibilityChanged() {
+        guard owesRedraw, !drawsForNobody else { return }
+        owesRedraw = false
+        super.setNeedsDisplay(bounds)
+    }
+
     // MARK: Selecting
 
     /// In a Cursor chat, selecting text copies it, the way the standalone
