@@ -51,6 +51,10 @@ SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 mkdir -p "$APP/Contents/Resources/bin"
 cp .build/release/ClaudeHubAskpass "$APP/Contents/Resources/bin/claudehub-askpass"
 codesign --force -s "$SIGN_IDENTITY" "$APP/Contents/Resources/bin/claudehub-askpass"
+# gpg-agent's pinentry: a card PIN asked the same way, once gpg-agent.conf
+# points at it (see README).
+cp .build/release/ClaudeHubPinentry "$APP/Contents/Resources/bin/claudehub-pinentry"
+codesign --force -s "$SIGN_IDENTITY" "$APP/Contents/Resources/bin/claudehub-pinentry"
 
 # Bundled zoetrope (MIT, https://github.com/furkankly/zoetrope) — the session
 # flow graph. Vendor/zoetrope holds the universal binary assembled from the

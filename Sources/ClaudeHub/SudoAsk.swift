@@ -20,13 +20,28 @@ import SwiftUI
 /// sudo's own arguments. The password is never stored or logged, and from
 /// the web app it arrives sealed for this Mac, so the bridge in between sees
 /// only ciphertext.
+///
+/// A smartcard's PIN is asked the same way, so a commit can be signed while
+/// you are at another computer and the card is in this Mac. gpg-agent is set
+/// to use the bundled pinentry, which passes everything to pinentry-mac but a
+/// PIN question from a session here (sessions carry PINENTRY_USER_DATA). That
+/// question is taken only from the bundled pinentry, run by gpg-agent, for a
+/// gpg that runs under the conversation named; the command shown is what
+/// started that gpg. Anything else is turned down, and pinentry-mac asks.
 final class SudoAsk: ObservableObject {
     static let shared = SudoAsk()
+
+    enum Kind: String { case sudo, pin }
 
     struct Request: Identifiable {
         let id: String
         let tabID: String
+        let kind: Kind
         let command: String
+        /// For a PIN: what gpg-agent says about it (which card), and the
+        /// error of a previous try.
+        let detail: String
+        let error: String
         let since: Date
         /// The web app seals its answer to this, so only this Mac can open it.
         let key: P256.KeyAgreement.PrivateKey
@@ -65,18 +80,33 @@ final class SudoAsk: ObservableObject {
         return nil
     }()
 
+    /// The bundled pinentry, or the one next to this binary in a `swift build`.
+    /// gpg-agent's `pinentry-program` points at it (see README).
+    private lazy var pinentryPath: String? = {
+        let fm = FileManager.default
+        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("bin/claudehub-pinentry").path,
+           fm.isExecutableFile(atPath: bundled) { return bundled }
+        if let built = Bundle.main.executableURL?.deletingLastPathComponent()
+            .appendingPathComponent("ClaudeHubPinentry").path, fm.isExecutableFile(atPath: built) { return built }
+        return nil
+    }()
+
     /// What a conversation's process needs for sudo to ask here. Empty when
     /// there is no helper or nothing listening: sudo then behaves as before.
     func environment(for tabID: String) -> [String: String] {
         startIfNeeded()
         guard listening, let helperPath else { return [:] }
-        return [
+        var env = [
             "SUDO_ASKPASS": helperPath,
             "DISPLAY": ProcessInfo.processInfo.environment["DISPLAY"] ?? ":0",
             "CLAUDEHUB_ASKPASS_SOCKET": socketPath,
             "CLAUDEHUB_ASKPASS_TOKEN": token,
             "CLAUDEHUB_TAB": tabID,
         ]
+        // gpg hands this to gpg-agent, gpg-agent to the pinentry: a card's
+        // PIN is then asked here too. Harmless while gpg-agent uses another.
+        if pinentryPath != nil { env["PINENTRY_USER_DATA"] = "claudehub:\(tabID):\(token):\(socketPath)" }
+        return env
     }
 
     func request(for tabID: String) -> Request? { requests.first { $0.tabID == tabID } }
@@ -139,17 +169,49 @@ final class SudoAsk: ObservableObject {
     private func consider(_ data: Data, from client: Int32, peer: pid_t?) {
         guard let line = data.split(separator: 0x0A).first,
               let request = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
-              (request["token"] as? String) == token,
-              let peer, let helperPath,
+              (request["token"] as? String) == token, let peer else {
+            return refuse(client)
+        }
+        if request["kind"] as? String == Kind.pin.rawValue {
+            return considerPIN(request, from: client, peer: peer)
+        }
+        guard let helperPath,
               Self.executable(of: peer) == Self.realPath(helperPath),
               let sudo = Self.parent(of: peer), Self.executable(of: sudo) == "/usr/bin/sudo",
               let tabID = owningTab(of: sudo) else {
             return answer(client, with: nil)
         }
         let command = Self.arguments(of: sudo).map(Self.withoutSudoOptions) ?? "an unknown command"
+        ask(.sudo, in: tabID, command: command, detail: "", error: "", client: client)
+    }
+
+    /// A card's PIN, for a gpg in one of the conversations here: the bundled
+    /// pinentry asks, gpg-agent runs it, and the gpg it names runs under the
+    /// conversation it names. Turned down otherwise, and pinentry-mac asks.
+    private func considerPIN(_ request: [String: Any], from client: Int32, peer: pid_t) {
+        guard let pinentryPath,
+              Self.executable(of: peer) == Self.realPath(pinentryPath),
+              let agent = Self.parent(of: peer),
+              Self.executable(of: agent).map({ ($0 as NSString).lastPathComponent }) == "gpg-agent",
+              let tabID = request["tab"] as? String,
+              let gpg = (request["client"] as? Int).map({ pid_t($0) }), gpg > 1,
+              let gpgPath = Self.executable(of: gpg),
+              ["gpg", "gpg2"].contains((gpgPath as NSString).lastPathComponent),
+              owningTab(of: gpg) == tabID else {
+            return refuse(client)
+        }
+        // What started gpg says what is signed: `git commit …`, `sops -d …`.
+        let command = Self.parent(of: gpg).flatMap(Self.arguments(of:)) ?? "gpg"
+        ask(.pin, in: tabID, command: command,
+            detail: (request["description"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            error: request["error"] as? String ?? "", client: client)
+    }
+
+    private func ask(_ kind: Kind, in tabID: String, command: String, detail: String, error: String,
+                     client: Int32) {
         let id = UUID().uuidString
-        var entry = Request(id: id, tabID: tabID, command: command, since: Date(),
-                            key: P256.KeyAgreement.PrivateKey(), client: client)
+        var entry = Request(id: id, tabID: tabID, kind: kind, command: command, detail: detail, error: error,
+                            since: Date(), key: P256.KeyAgreement.PrivateKey(), client: client)
         // sudo stopped — Esc, a timeout on Claude's side: the question is gone too.
         let watch = DispatchSource.makeReadSource(fileDescriptor: client, queue: .main)
         watch.setEventHandler { [weak self] in
@@ -161,7 +223,8 @@ final class SudoAsk: ObservableObject {
         requests.append(entry)
         TerminalManager.shared.noteSudo()
         showPanel(for: entry)
-        RemoteAccess.shared.sudoRequested(tabID, title: TerminalManager.shared.tabTitles[tabID], command: command)
+        RemoteAccess.shared.sudoRequested(tabID, title: TerminalManager.shared.tabTitles[tabID], command: command,
+                                          pin: kind == .pin)
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.timeout) { [weak self] in
             self?.finish(id, password: nil)
         }
@@ -213,6 +276,14 @@ final class SudoAsk: ObservableObject {
         return true
     }
 
+    /// Not a question this app takes: the pinentry then lets pinentry-mac ask.
+    private func refuse(_ client: Int32) {
+        var data = (try? JSONSerialization.data(withJSONObject: ["refused": true])) ?? Data()
+        data.append(0x0A)
+        _ = data.withUnsafeBytes { write(client, $0.baseAddress, $0.count) }
+        close(client)
+    }
+
     private func answer(_ client: Int32, with password: String?) {
         let reply: [String: Any] = password.map { ["password": $0] } ?? ["cancel": true]
         if var data = try? JSONSerialization.data(withJSONObject: reply) {
@@ -232,13 +303,13 @@ final class SudoAsk: ObservableObject {
     private func showPanel(for request: Request) {
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 260),
                             styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        panel.title = "Administrator password"
+        panel.title = request.kind == .pin ? "Card PIN" : "Administrator password"
         panel.level = .floating
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
         let title = TerminalManager.shared.tabTitles[request.tabID] ?? "A Claude session"
         panel.contentView = NSHostingView(rootView: SudoPanelView(
-            session: title, command: request.command,
+            session: title, kind: request.kind, command: request.command, detail: request.detail, error: request.error,
             allow: { [weak self] password in self?.finish(request.id, password: password) },
             refuse: { [weak self] in self?.finish(request.id, password: nil) }))
         panel.center()
@@ -350,10 +421,14 @@ final class SudoAsk: ObservableObject {
     }
 }
 
-/// The Mac's question: which session, what it will run, the password.
+/// The Mac's question: which session, what it will run, the password. Or,
+/// for a card: what started gpg, which card, the PIN.
 private struct SudoPanelView: View {
     let session: String
+    let kind: SudoAsk.Kind
     let command: String
+    let detail: String
+    let error: String
     let allow: (String) -> Void
     let refuse: () -> Void
     @State private var password = ""
@@ -361,7 +436,7 @@ private struct SudoPanelView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Claude wants to run this as administrator")
+            Text(kind == .pin ? "Claude wants to use your card" : "Claude wants to run this as administrator")
                 .font(.headline)
             Text(session)
                 .font(.subheadline)
@@ -375,7 +450,18 @@ private struct SudoPanelView: View {
             .frame(maxHeight: 90)
             .padding(8)
             .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
-            SecureField("Password of this Mac", text: $password)
+            if !detail.isEmpty {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            if !error.isEmpty {
+                Text(error)
+                    .font(.callout)
+                    .foregroundStyle(.red)
+            }
+            SecureField(kind == .pin ? "PIN of the card" : "Password of this Mac", text: $password)
                 .focused($focused)
                 .onSubmit { if !password.isEmpty { allow(password) } }
             HStack {

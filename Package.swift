@@ -20,5 +20,11 @@ let package = Package(
             path: "Sources/ClaudeHubAskpass",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        // gpg-agent's pinentry: a card PIN asked like sudo's password — see SudoAsk.
+        .executableTarget(
+            name: "ClaudeHubPinentry",
+            path: "Sources/ClaudeHubPinentry",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
     ]
 )

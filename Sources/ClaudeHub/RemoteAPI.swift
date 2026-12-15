@@ -209,7 +209,8 @@ enum RemoteAPI {
         // sudo waiting on your password: what it will run, and the key the
         // answer is sealed to.
         if let ask = SudoAsk.shared.request(for: tab.id) {
-            info["sudo"] = ["id": ask.id, "command": ask.command, "key": SudoAsk.publicKey(of: ask),
+            info["sudo"] = ["id": ask.id, "kind": ask.kind.rawValue, "command": ask.command,
+                            "detail": ask.detail, "error": ask.error, "key": SudoAsk.publicKey(of: ask),
                             "since": ask.since.timeIntervalSince1970]
         }
         if tab.isCursor {
@@ -701,7 +702,7 @@ enum RemoteAPI {
         let body = request.json
         guard let tab = tab(m, body["id"] as? String), let ask = SudoAsk.shared.request(for: tab.id),
               ask.id == body["ask"] as? String else {
-            return .error("sudo is no longer waiting for this.", status: 410)
+            return .error("Nothing is waiting for this anymore.", status: 410)
         }
         if body["cancel"] as? Bool == true {
             SudoAsk.shared.finish(ask.id, password: nil)

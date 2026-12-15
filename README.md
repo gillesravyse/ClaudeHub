@@ -255,6 +255,32 @@ are left for you to send, so a half-typed message is never mangled. MCP servers 
 `claude mcp add` / `claude mcp remove` so ClaudeHub never hand-edits your
 config.
 
+### Passwords and card PINs
+
+Commands Claude runs have no terminal, so `sudo` could not ask for a password.
+Sessions started here get `SUDO_ASKPASS` pointing at a bundled helper: sudo
+asks ClaudeHub, and ClaudeHub asks you in a panel on the Mac and in the web
+app, sealed for the Mac before it leaves the other device.
+
+A smartcard's PIN (a YubiKey or Nitrokey that signs commits) can be asked the
+same way, so a commit is signed while you are at another computer and the card
+is in the Mac. Point gpg-agent at the bundled pinentry, once:
+
+```sh
+# in ~/.gnupg/gpg-agent.conf, instead of the pinentry-program line there
+pinentry-program /Applications/ClaudeHub.app/Contents/Resources/bin/claudehub-pinentry
+```
+
+then `gpgconf --reload gpg-agent`. It runs pinentry-mac beside it and passes
+everything through, except a PIN question for a gpg started in a ClaudeHub
+session: that one comes to ClaudeHub. Outside a session, for a new passphrase,
+and whenever ClaudeHub does not take the question, pinentry-mac asks as before
+(`CLAUDEHUB_PINENTRY_FALLBACK` names another pinentry). Sessions carry
+`PINENTRY_USER_DATA`, which gpg hands to gpg-agent and gpg-agent to the
+pinentry; ClaudeHub takes the question only from the bundled pinentry, run by
+gpg-agent, for a gpg that runs under that session, and shows what started that
+gpg (`git commit …`).
+
 ### Cursor
 
 Cursor's agent CLI (`cursor-agent`, a standalone install or the copy the Cursor

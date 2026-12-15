@@ -417,10 +417,11 @@ final class RemoteAccess: ObservableObject {
                tags: ["raising_hand"])
     }
 
-    /// sudo waits for your password: worth a buzz when you are away.
-    func sudoRequested(_ tabID: String, title: String?, command: String) {
-        notify(about: tabID, title: "Password needed", message: "\(title ?? "Claude") · \(command)", priority: 5,
-               tags: ["key"])
+    /// sudo waits for your password, or gpg for the card's PIN: worth a buzz
+    /// when you are away.
+    func sudoRequested(_ tabID: String, title: String?, command: String, pin: Bool = false) {
+        notify(about: tabID, title: pin ? "PIN needed" : "Password needed",
+               message: "\(title ?? "Claude") · \(command)", priority: 5, tags: ["key"])
     }
 
     func sendTestNotification() {

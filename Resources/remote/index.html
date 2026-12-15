@@ -561,6 +561,8 @@ body.wide .sheet .plain { display: none; }
 .sudo-allow { background: var(--accent); color: #fff; }
 .sudo-refuse { color: var(--muted); margin-left: auto; }
 .sudo-note { margin-top: 6px; font-size: 12px; color: var(--muted); }
+.sudo-detail { margin: 0 0 8px; white-space: pre-line; }
+.sudo-error { margin: 0 0 8px; font-size: 13px; color: var(--red, #d33); }
 @media (min-width: 760px) { .sudo { margin-left: max(10px, calc((100% - var(--col)) / 2)); margin-right: max(10px, calc((100% - var(--col)) / 2)); } }
 </style>
 </head>
@@ -2508,7 +2510,8 @@ window.addEventListener('message', (event) => {
 
 // ---------- sudo: Claude ran a command as administrator, and the Mac asks
 // you for its password. It is sealed for the Mac before it leaves this device,
-// so nothing in between can read it, and it is kept nowhere.
+// so nothing in between can read it, and it is kept nowhere. The same card
+// asks for a smartcard's PIN when gpg needs it (kind "pin").
 
 let sudoAsk = null;   // the request on screen
 function renderSudo(tab) {
@@ -2523,17 +2526,22 @@ function renderSudo(tab) {
   if (sudoAsk?.id === ask.id) return;   // keep what is being typed
   sudoAsk = ask;
   const sealed = !!window.crypto?.subtle;
+  const pin = ask.kind === 'pin';
+  const what = pin ? 'PIN of the card' : 'Password of the Mac';
   box.innerHTML = `
-    <div class="sudo-head">${icon('lock')}<span>Claude wants to run this as administrator</span></div>
+    <div class="sudo-head">${icon('lock')}<span>${pin ? 'Claude wants to use your card'
+      : 'Claude wants to run this as administrator'}</span></div>
     <pre class="sudo-command">${esc(ask.command)}</pre>
+    ${pin && ask.detail ? `<div class="sudo-note sudo-detail">${esc(ask.detail)}</div>` : ''}
+    ${ask.error ? `<div class="sudo-error">${esc(ask.error)}</div>` : ''}
     <form class="sudo-form" id="sudoForm" autocomplete="off">
       <input type="password" id="sudoPassword" autocomplete="off" autocapitalize="off" spellcheck="false"
-             placeholder="Password of the Mac" aria-label="Password of the Mac">
+             placeholder="${what}" aria-label="${what}">
       <button type="button" class="sudo-refuse" id="sudoRefuse">Don't allow</button>
       <button type="submit" class="sudo-allow">Allow</button>
     </form>
     <div class="sudo-note">${sealed ? 'Sealed for your Mac before it leaves this device. Kept nowhere.'
-      : 'This address is not https, so the password goes as it is: only do this at home.'}</div>`;
+      : `This address is not https, so the ${pin ? 'PIN' : 'password'} goes as it is: only do this at home.`}</div>`;
   box.hidden = false;
   if (fineKeyboard) setTimeout(() => $('#sudoPassword')?.focus(), 50);
 }
@@ -2568,7 +2576,7 @@ async function answerSudo(refuse) {
     else if (window.crypto?.subtle) body.sealed = await sealFor(ask, password);
     else body.password = password;
     await api('/api/sudo', body);
-    toast(refuse ? 'Not allowed. sudo stops.' : 'Sent to the Mac.');
+    toast(refuse ? (ask.kind === 'pin' ? 'Not allowed. gpg stops.' : 'Not allowed. sudo stops.') : 'Sent to the Mac.');
   } catch (error) {
     if (error.status !== 401) toast(error.message);
   }
