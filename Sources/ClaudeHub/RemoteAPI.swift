@@ -106,7 +106,8 @@ enum RemoteAPI {
                 // has not been restarted yet, and it asks before it uses these.
                 "features": ["parts", "restart", "paste", "view", "snapshot", "suggest", "delete", "sudo", "sendNow", "keys",
                              "clearDraft", "chunks"]
-                    + (Dictation.isAvailable ? ["voice"] : [])]
+                    + (Dictation.isAvailable ? ["voice"] : []),
+                "page": pageVersion]
         if let cursor = m.cursorUsage, cursor.isAvailable { state["cursor"] = cursorUsage(cursor) }
         return state
     }
@@ -338,7 +339,7 @@ enum RemoteAPI {
         manager.markRead(tab.id)
         m.remote.noteViewed(tab.id)
 
-        var result: [String: Any] = ["tab": describe(tab)]
+        var result: [String: Any] = ["tab": describe(tab), "page": pageVersion]
         let screen = manager.screenText(of: tab.id) ?? ""
         result["screen"] = screen
         if manager.activity(of: tab.id) == .needsInput {
@@ -858,6 +859,14 @@ enum RemoteAPI {
     }
 
     // MARK: - The page
+
+    /// The page this launch serves. A page loaded before an update sees it
+    /// change and loads the new one: its old code would show a question it
+    /// does not know (a card's PIN) as one it does (sudo's password).
+    private static let pageVersion: String = {
+        guard let data = resource("index.html") else { return "" }
+        return SHA256.hash(data: data).prefix(6).map { String(format: "%02x", $0) }.joined()
+    }()
 
     private static func page() -> HTTPResponse {
         guard let data = resource("index.html"), let html = String(data: data, encoding: .utf8) else {

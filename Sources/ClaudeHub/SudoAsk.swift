@@ -201,7 +201,13 @@ final class SudoAsk: ObservableObject {
             return refuse(client)
         }
         // What started gpg says what is signed: `git commit …`, `sops -d …`.
-        let command = Self.parent(of: gpg).flatMap(Self.arguments(of:)) ?? "gpg"
+        // A shell says nothing (Claude's own wrapper): then gpg's own line.
+        let shells: Set<String> = ["zsh", "bash", "sh", "dash", "fish"]
+        let caller = Self.parent(of: gpg).flatMap { parent in
+            Self.executable(of: parent).map { ($0 as NSString).lastPathComponent }
+                .flatMap { shells.contains($0) ? nil : Self.arguments(of: parent) }
+        }
+        let command = caller ?? Self.arguments(of: gpg) ?? "gpg"
         ask(.pin, in: tabID, command: command,
             detail: (request["description"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
             error: request["error"] as? String ?? "", client: client)

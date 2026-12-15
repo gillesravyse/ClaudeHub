@@ -869,10 +869,23 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) tick
 
 // ---------- Home
 
+// After an update the Mac serves a newer page, and this one's code is old:
+// a question it does not know (a card's PIN) would read as one it does
+// (sudo's password). Load the new page, unless something is being typed.
+let pageSeen = null, pageNoted = false;
+function checkPage(version) {
+  if (!version) return;
+  if (!pageSeen) { pageSeen = version; return; }
+  if (version === pageSeen) return;
+  if (!$('#input')?.value && !$('#sudoPassword')?.value) return location.reload();
+  if (!pageNoted) { pageNoted = true; toast('ClaudeHub was updated on the Mac: reload this page.'); }
+}
+
 async function loadHome(forceProjects = false) {
   const wantProjects = forceProjects || !projects || Date.now() - projectsAt > 30000;
   const [s, p] = await Promise.all([api('/api/state'), wantProjects ? api('/api/projects') : null]);
   state = s;
+  checkPage(s.page);
   if (p) { projects = p; projectsAt = Date.now(); }
   if (!$('#home').hidden) renderHome();
 }
@@ -1434,6 +1447,7 @@ async function pollChat() {
   const from = chat.next;
   try {
     data = await api(`/api/tab?id=${encodeURIComponent(id)}&from=${from}`);
+    checkPage(data.page);
   } catch (error) {
     if (error.status === 410 && chat?.id === id) {
       toast(error.message);
@@ -2528,6 +2542,8 @@ function renderSudo(tab) {
   const sealed = !!window.crypto?.subtle;
   const pin = ask.kind === 'pin';
   const what = pin ? 'PIN of the card' : 'Password of the Mac';
+  // A password manager offers the Mac's password here: for a card that is a
+  // wrong PIN, and a card allows only three.
   box.innerHTML = `
     <div class="sudo-head">${icon('lock')}<span>${pin ? 'Claude wants to use your card'
       : 'Claude wants to run this as administrator'}</span></div>
@@ -2536,7 +2552,7 @@ function renderSudo(tab) {
     ${ask.error ? `<div class="sudo-error">${esc(ask.error)}</div>` : ''}
     <form class="sudo-form" id="sudoForm" autocomplete="off">
       <input type="password" id="sudoPassword" autocomplete="off" autocapitalize="off" spellcheck="false"
-             placeholder="${what}" aria-label="${what}">
+             placeholder="${what}" aria-label="${what}"${pin ? ' data-bwignore data-1p-ignore data-lpignore="true"' : ''}>
       <button type="button" class="sudo-refuse" id="sudoRefuse">Don't allow</button>
       <button type="submit" class="sudo-allow">Allow</button>
     </form>
