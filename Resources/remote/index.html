@@ -1221,15 +1221,21 @@ function rankAccounts(list) {
 // under a finger while the numbers refresh.
 let accountOrder = null;
 
-// Two windows, drawn as the Mac's sidebar draws them. When a window resets
-// is only said while it is in use: an empty one has nothing to give back.
+// Two windows, drawn as the Mac's sidebar draws them, each with when it
+// resets, at 0% too. Reading the limits takes one real request, and that
+// request starts the five-hour window: an account at 0% is running one all
+// the same, and hiding its reset made it look idle. The week resets at a
+// fixed hour whatever is used. The one time left blank is a five-hour window
+// behind a full week: that request is refused, no window starts, and the time
+// the API gives is only where one would end.
 // `extra` adds rows in the same grid, so they line up with these.
 function meter(account, extra = []) {
+  const weekFull = (account?.week?.percent ?? 0) >= 100;
   const windows = account ? [['5h', account.session], ['Week', account.week]] : [];
   const rows = [...windows, ...extra].map(([label, window]) => {
     const p = window?.percent;
     const color = !p ? 'var(--muted)' : p >= 85 ? 'var(--red)' : p >= 60 ? 'var(--orange)' : 'var(--green)';
-    const reset = p > 0 ? resetsIn(window) : '';
+    const reset = weekFull && window === account.session ? '' : resetsIn(window);
     return `<span>${label}</span><span class="bar" style="--c:${color}"><i style="width:${Math.min(p ?? 0, 100)}%"></i></span>`
       + `<span class="pct" style="--c:${color}">${percent(window)}</span>`
       + `<span class="reset">${esc(reset && reset[0].toUpperCase() + reset.slice(1))}</span>`;
