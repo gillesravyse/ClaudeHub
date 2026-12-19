@@ -467,6 +467,7 @@ struct ContentView: View {
         .navigationSplitViewColumnWidth(min: 240, ideal: 300, max: 420)
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 0) {
+                TailscaleWarning()
                 // Cursor's plan first, so Claude's bars stay beside the Claude
                 // account they belong to.
                 if cursorUsage.isAvailable {

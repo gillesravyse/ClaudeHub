@@ -118,6 +118,7 @@ final class RemoteAccess: ObservableObject {
         self.usage = usage
         self.cursorUsage = cursorUsage
         apply()
+        TailscaleWatch.shared.start()
     }
 
     /// Every device paired before has to scan the new code.
@@ -591,15 +592,17 @@ final class RemoteAccess: ObservableObject {
     }
 
     /// Runs the Tailscale CLI and gives back what it printed, or nil when it
-    /// is not installed or did not finish in time.
-    private static func runTailscale(_ arguments: [String], timeout: TimeInterval = 4) -> Data? {
+    /// is not installed or did not finish in time. Without `errors`, only
+    /// what it printed to stdout: a warning on stderr would spoil its JSON.
+    static func runTailscale(_ arguments: [String], timeout: TimeInterval = 4,
+                             errors: Bool = true) -> Data? {
         guard FileManager.default.isExecutableFile(atPath: tailscaleCLI) else { return nil }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: tailscaleCLI)
         process.arguments = arguments
         let pipe = Pipe()
         process.standardOutput = pipe
-        process.standardError = pipe
+        process.standardError = errors ? pipe : FileHandle.nullDevice
         do { try process.run() } catch { return nil }
         let deadline = DispatchWorkItem { if process.isRunning { process.terminate() } }
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
