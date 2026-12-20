@@ -535,9 +535,29 @@ body.wide .sheet .plain { display: none; }
 .opened-picture.loading img { display: none; }
 #viewer { z-index: 12; }
 #viewer header { gap: 8px; }
-#viewer .viewer-body { flex: 1; min-height: 0; overflow: auto; background: var(--card); display: flex; }
-#viewer .viewer-body.picture { display: block; text-align: center; }
-#viewer .viewer-body.picture img { max-width: 100%; height: auto; }
+#viewer .viewer-stage { flex: 1; min-height: 0; position: relative; display: flex; }
+#viewer .viewer-body { flex: 1; min-width: 0; overflow: auto; background: var(--card); display: flex; }
+/* Pictures stand side by side: a swipe brings the next one, as in Photos.
+   One taller than the screen scrolls up and down on its own. */
+#viewer .viewer-body.pictures { overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory;
+  overscroll-behavior-x: contain; scrollbar-width: none; }
+#viewer .viewer-body.pictures::-webkit-scrollbar { display: none; }
+#viewer .slide { flex: 0 0 100%; overflow-x: hidden; overflow-y: auto; overscroll-behavior-y: contain;
+  scroll-snap-align: start; scroll-snap-stop: always; display: flex; flex-direction: column; align-items: center; }
+#viewer .slide img { flex: none; max-width: 100%; height: auto; margin: auto 0; }
+#viewer .slide img:not([src]), #viewer .slide[data-state="failed"] img { display: none; }
+#viewer .slide[data-state="failed"]::after { content: 'Could not be loaded'; margin: auto 0; color: var(--muted); font-size: 14px; }
+#viewer .step {
+  position: absolute; top: 50%; transform: translateY(-50%); width: 40px; height: 40px; border-radius: 50%;
+  display: none; place-items: center; background: var(--raised); color: var(--fg);
+  border: 1px solid var(--line); box-shadow: 0 2px 10px rgba(0,0,0,.15);
+}
+#viewer .step .i { width: 20px; height: 20px; }
+#viewer .step.prev { left: 12px; }
+#viewer .step.next { right: 12px; }
+#viewer .step:disabled { visibility: hidden; }
+/* With a mouse a swipe is not at hand: arrows beside the picture, and the arrow keys. */
+@media (hover: hover) and (pointer: fine) { #viewer.many .step { display: grid; } }
 #viewer iframe { flex: 1; width: 100%; height: 100%; border: 0; background: #fff; }
 #viewer a.chip { text-decoration: none; }
 /* Sudo */
@@ -659,7 +679,11 @@ body.wide .sheet .plain { display: none; }
     <a class="chip" id="viewerOpen" target="_blank" rel="noopener">New tab</a>
     <button class="chip" id="viewerClose">Done</button>
   </header>
-  <div class="viewer-body" id="viewerBody"></div>
+  <div class="viewer-stage">
+    <div class="viewer-body" id="viewerBody"></div>
+    <button class="step prev" id="viewerPrev" aria-label="Previous picture"><i data-icon="back"></i></button>
+    <button class="step next" id="viewerNext" aria-label="Next picture"><i data-icon="chevron"></i></button>
+  </div>
 </div>
 
 <div class="overlay" id="screen" tabindex="-1" hidden>
@@ -2280,9 +2304,11 @@ function pathLink(text, link) {
   anchor.href = '#';
   anchor.textContent = text;
   anchor.title = link.kind === 'pdf' ? `Open ${link.name}` : `View ${link.name}`;
+  if (link.kind === 'image') anchor._picture = { name: link.name, key: link.target, url: () => viewUrl(link.target) };
   anchor.addEventListener('click', async (event) => {
     event.preventDefault();
-    if (link.kind !== 'pdf') return openViewer(link.kind === 'image' ? 'image' : 'page', link.name, viewUrl(link.target));
+    if (anchor._picture) return openPictures(anchor._picture);
+    if (link.kind !== 'pdf') return openViewer('page', link.name, viewUrl(link.target));
     // A PDF goes to the phone's own viewer: open the tab now, while the tap still allows it.
     const tab = window.open('', '_blank');
     try {
@@ -2393,7 +2419,9 @@ function pictureCard(item, url) {
   // One just asked for loads now; one from the transcript when it comes near.
   if (url) img.src = url;
   else whenNear(button, async () => { img.src = await viewUrl(item.target); });
-  button.addEventListener('click', () => openViewer('image', item.name, source || viewUrl(item.target)));
+  // A picture taken of a local server is one of its own: another try is another picture.
+  button._picture = { name: item.name, key: url || item.target, url: () => source || viewUrl(item.target) };
+  button.addEventListener('click', () => openPictures(button._picture));
   return button;
 }
 
@@ -2461,29 +2489,35 @@ function localCard(item) {
   return holder;
 }
 
+let viewing = 0;       // what the viewer shows: an answer for an earlier view is dropped
+let pictures = null;   // { list, at, goal, width } while it shows pictures
+
 async function openViewer(kind, name, urlPromise) {
+  if (kind === 'image') return showPictures([{ name, key: name, url: () => urlPromise }], 0);
   const body = $('#viewerBody');
   const sub = $('#viewer .sub');
+  const now = ++viewing;
+  pictures = null;
+  $('#viewer').classList.remove('many');
   $('#viewerTitle').textContent = name;
   // Over the bridge a page's pictures can take a while: until they are in,
   // empty boxes should read as still coming, not as broken.
   sub.textContent = 'Loading from the Mac…';
   $('#viewerOpen').removeAttribute('href');
-  body.className = 'viewer-body' + (kind === 'image' ? ' picture' : '');
+  body.className = 'viewer-body';
   body.innerHTML = '';
   showOverlay($('#viewer'));
   let url;
   try { url = await urlPromise; } catch (error) {
+    if (now !== viewing) return;
     closeViewer();
     if (error.status !== 401) toast(error.message);
     return;
   }
-  if ($('#viewer').hidden) return;
+  if ($('#viewer').hidden || now !== viewing) return;
   $('#viewerOpen').href = url;
   // A page runs sandboxed: its scripts work, but it is nobody here.
-  body.innerHTML = kind === 'image'
-    ? `<img src="${esc(url)}" alt="${esc(name)}">`
-    : `<iframe sandbox="allow-scripts allow-popups allow-forms allow-modals" src="${esc(url)}" title="${esc(name)}"></iframe>`;
+  body.innerHTML = `<iframe sandbox="allow-scripts allow-popups allow-forms allow-modals" src="${esc(url)}" title="${esc(name)}"></iframe>`;
   // A frame's load comes once the page and everything in it is in.
   const shown = body.firstElementChild;
   const settle = (text) => () => { if (body.firstElementChild === shown) sub.textContent = text; };
@@ -2491,11 +2525,131 @@ async function openViewer(kind, name, urlPromise) {
   shown.addEventListener('error', settle('Could not be loaded'), { once: true });
 }
 function closeViewer() {
+  viewing += 1;
+  pictures = null;
+  $('#viewer').classList.remove('many');
   $('#viewer').hidden = true;
   $('#viewerBody').innerHTML = '';
   afterOverlay();
 }
 $('#viewerClose').addEventListener('click', closeViewer);
+
+// A picture opens among the other pictures of the chat, as it shows them,
+// each once and in their order: a swipe brings the one before or after, the
+// way Photos does. Only the one in view and its neighbours are fetched.
+function openPictures(tapped) {
+  const seen = new Set();
+  const list = [];
+  for (const el of $('#messages').querySelectorAll('.opened-picture, a.path-link')) {
+    const picture = el._picture;
+    // Not one that a fold or a closed card keeps out of sight.
+    if (!picture || seen.has(picture.key) || !shownInChat(el)) continue;
+    seen.add(picture.key);
+    list.push(picture);
+  }
+  const at = list.findIndex((picture) => picture.key === tapped.key);
+  if (at < 0) showPictures([tapped], 0); else showPictures(list, at);
+}
+
+// A closed fold still lays out what is in it, so its size says nothing.
+function shownInChat(el) {
+  if (el.closest('details:not([open]) > :not(summary)')) return false;
+  return el.checkVisibility ? el.checkVisibility() : el.getClientRects().length > 0;
+}
+
+function showPictures(list, at) {
+  const viewer = $('#viewer');
+  const body = $('#viewerBody');
+  viewing += 1;
+  body.className = 'viewer-body pictures';
+  body.innerHTML = list.map((picture) => `<div class="slide"><img alt="${esc(picture.name)}"></div>`).join('');
+  viewer.classList.toggle('many', list.length > 1);
+  pictures = { list, at: -1, goal: null, width: 0 };
+  showOverlay(viewer);
+  pictures.width = body.clientWidth;
+  body.scrollLeft = at * pictures.width;
+  pictureAt(at);
+}
+
+// The picture now in view: its name on top, its neighbours on their way.
+function pictureAt(at) {
+  const { list } = pictures;
+  pictures.at = at;
+  $('#viewerTitle').textContent = list[at].name;
+  $('#viewerOpen').removeAttribute('href');
+  for (const near of [at, at + 1, at - 1]) loadPicture(near);
+  list[at].url().then((url) => {
+    if (pictures?.list === list && pictures.at === at) $('#viewerOpen').href = url;
+  }, () => {});
+  $('#viewerPrev').disabled = at <= 0;
+  $('#viewerNext').disabled = at >= list.length - 1;
+  pictureNote();
+}
+
+function loadPicture(at) {
+  const { list } = pictures;
+  const slide = $('#viewerBody').children[at];
+  if (!list[at] || !slide || slide.dataset.state) return;
+  slide.dataset.state = 'loading';
+  const img = slide.firstElementChild;
+  const settle = (state) => () => { slide.dataset.state = state; if (pictures?.list === list) pictureNote(); };
+  img.addEventListener('load', settle('shown'), { once: true });
+  img.addEventListener('error', settle('failed'), { once: true });
+  list[at].url().then((url) => { if (pictures?.list === list) img.src = url; }, (error) => {
+    if (pictures?.list !== list) return;
+    // Signed out: what asks to sign in again is behind the viewer.
+    if (error.status === 401) return closeViewer();
+    settle('failed')();
+    if (pictures.at === at) toast(error.message);
+  });
+}
+
+// "2 of 5 · Opened on the Mac": where you are, and whether it is in yet.
+function pictureNote() {
+  const state = $('#viewerBody').children[pictures.at]?.dataset.state;
+  const text = state === 'shown' ? 'Opened on the Mac' : state === 'failed' ? 'Could not be loaded' : 'Loading from the Mac…';
+  $('#viewer .sub').textContent = pictures.list.length > 1 ? `${pictures.at + 1} of ${pictures.list.length} · ${text}` : text;
+}
+
+// Turned sideways, or the window resized: the same picture stays in view.
+function keepPicture() {
+  const body = $('#viewerBody');
+  if (!pictures || body.clientWidth === pictures.width) return false;
+  pictures.width = body.clientWidth;
+  pictures.goal = null;
+  body.scrollLeft = pictures.at * pictures.width;
+  return true;
+}
+window.addEventListener('resize', keepPicture);
+
+$('#viewerBody').addEventListener('scroll', () => {
+  if (!pictures || keepPicture()) return;
+  const body = $('#viewerBody');
+  const at = Math.max(0, Math.min(pictures.list.length - 1, Math.round(body.scrollLeft / (pictures.width || 1))));
+  if (at === pictures.goal && Math.abs(body.scrollLeft - at * pictures.width) < 2) pictures.goal = null;
+  if (at !== pictures.at) pictureAt(at);
+}, { passive: true });
+
+// With a mouse: the arrows beside the picture, or the arrow keys. A second
+// press before the first one has arrived goes one further.
+function stepPicture(by) {
+  if (!pictures) return;
+  const to = Math.max(0, Math.min(pictures.list.length - 1, (pictures.goal ?? pictures.at) + by));
+  pictures.goal = to;
+  const smooth = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  $('#viewerBody').scrollTo({ left: to * pictures.width, behavior: smooth ? 'smooth' : 'auto' });
+}
+$('#viewerPrev').addEventListener('click', () => stepPicture(-1));
+$('#viewerNext').addEventListener('click', () => stepPicture(1));
+window.addEventListener('keydown', (event) => {
+  if (!pictures || $('#viewer').hidden || pictures.list.length < 2) return;
+  if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+  const by = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+  if (!by) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  stepPicture(by);
+}, true);
 
 // A full-screen view takes the keys while it is open: Esc closes it, the way
 // Done does, and never reaches the message box behind it, where Esc stops
