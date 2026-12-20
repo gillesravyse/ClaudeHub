@@ -1372,9 +1372,10 @@ final class TerminalManager: NSObject, ObservableObject {
     /// and nothing else.
     ///
     /// It sits where the hint of an empty prompt sits, drawn the same way:
-    /// faint (SGR 2). Typed text never is, so a prompt whose every letter is
-    /// faint holds a suggestion, and one typed letter makes it a draft. The
-    /// cursor Claude draws itself is inverted rather than faint, and allowed.
+    /// faint (see `isFaint`). Typed text never is, so a prompt whose every
+    /// letter is faint holds a suggestion, and one typed letter makes it a
+    /// draft. The cursor Claude draws itself is inverted rather than faint,
+    /// and allowed.
     static func suggestion(of view: LocalProcessTerminalView) -> String? {
         suggestion(on: view.getTerminal())
     }
@@ -1400,7 +1401,7 @@ final class TerminalManager: NSObject, ObservableObject {
                 if char == "\u{2502}" { break }                      // the box an older prompt sits in
                 if char == " " || char == "\u{a0}" || char == "\0" { text.append(" "); continue }
                 if cell.attribute.style.contains(.inverse) { text.append(char); continue }
-                guard cell.attribute.style.contains(.dim) else { return nil }
+                guard isFaint(cell.attribute) else { return nil }
                 faint += 1
                 text.append(char)
             }
@@ -1412,6 +1413,33 @@ final class TerminalManager: NSObject, ObservableObject {
               // A paste waiting in the prompt is shown as a stand-in, and is a draft.
               !suggestion.hasPrefix("[Pasted text"), !suggestion.hasPrefix("[Image #") else { return nil }
         return suggestion
+    }
+
+    /// Drawn faint: with SGR 2, as Claude Code used to draw its hints and its
+    /// suggestion, or in a grey of its own, as 2.1.353 does (it sends no
+    /// SGR 2 at all: 168,168,168 on a dark theme). Typed text keeps the
+    /// terminal's own colour, never an explicit grey.
+    static func isFaint(_ attribute: Attribute) -> Bool {
+        if attribute.style.contains(.dim) { return true }
+        switch attribute.fg {
+        case let .trueColor(red, green, blue):
+            return isGrey(Int(red), Int(green), Int(blue))
+        case let .ansi256(code) where code == 8:            // bright black
+            return true
+        case let .ansi256(code) where code >= 16 && code <= 231:
+            let steps = [0, 95, 135, 175, 215, 255], index = Int(code) - 16
+            return isGrey(steps[index / 36], steps[index / 6 % 6], steps[index % 6])
+        case let .ansi256(code) where code >= 232:
+            let level = 8 + 10 * (Int(code) - 232)
+            return isGrey(level, level, level)
+        default:
+            return false
+        }
+    }
+
+    /// A mid grey: neither black nor white, and no colour to speak of.
+    private static func isGrey(_ red: Int, _ green: Int, _ blue: Int) -> Bool {
+        max(red, green, blue) - min(red, green, blue) <= 24 && (60...220).contains((red + green + blue) / 3)
     }
 
     private static func isPromptRow(_ row: String) -> Bool {
