@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -44,6 +44,9 @@ textarea, input { caret-color: var(--accent); }
 textarea:focus-visible, .search:focus-visible { outline: none; }
 .i { width: 20px; height: 20px; flex: none; display: block; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); }
+/* An app, not a page: a pinch or a double tap scrolls, it does not zoom.
+   Nor does a tap in a text field under 16px (the viewport's maximum-scale). */
+html, body, body * { touch-action: pan-x pan-y; }
 body {
   font: 16px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   height: 100dvh; overflow: hidden;
@@ -752,6 +755,8 @@ const ICONS = {
 const icon = (name, cls = 'i') => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"`
   + ` stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
 for (const el of document.querySelectorAll('i[data-icon]')) el.outerHTML = icon(el.dataset.icon);
+// iOS lets a pinch zoom any page, whatever the viewport says: not this one.
+for (const type of ['gesturestart', 'gesturechange']) document.addEventListener(type, (event) => event.preventDefault());
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g,
   (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
