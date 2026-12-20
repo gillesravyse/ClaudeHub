@@ -133,6 +133,9 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; white-space: nowrap; overflow
    (● where Claude starts, › for you), a blank line between paragraphs, and
    reading text a shade softer than bold. */
 #messages { padding: 12px 14px 18px; font-size: 17px; line-height: 1.6; color: var(--text); }
+/* Never sideways: what is wider (code, a table) scrolls in its own box, and
+   anything else that slips past would shift the whole chat under a thumb. */
+#messages { overflow-x: hidden; }
 .msg { margin: 0 0 1.1em; }
 .msg.user { margin: 1.8em -10px .25em; }
 .bubble {
@@ -368,9 +371,11 @@ details.tools[open] > summary::before, details.compacted[open] > summary::before
 .agent-card.finished > summary .i { color: var(--green); }
 .agent-card.failed > summary .i, .agent-card.failed .state { color: var(--red); }
 .agent-card.stopped > summary .i { color: var(--grey); }
-.agent-card .who, details.agent-report > summary > span:first-of-type { flex: none; }
+/* The name and how it went wrap on a phone rather than push the chat wider
+   than the screen; the preview gets only what room is left. */
+.agent-card .who, details.agent-report > summary > span:first-of-type { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .agent-card b, details.agent-report > summary b { color: var(--fg); font-weight: 600; }
-.agent-card .preview, details.agent-report .preview { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.agent-card .preview, details.agent-report .preview { flex: 1 1 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .agent-card[open] > summary .preview, details.agent-report[open] > summary .preview { display: none; }
 .agent-body { margin: .6em 0 0; padding: 4px 0 4px 12px; border-left: 2px solid var(--line); }
 .agent-body.msg.assistant, .agent-report-text.msg.assistant { padding-left: 12px; }
