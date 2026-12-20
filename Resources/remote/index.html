@@ -547,7 +547,13 @@ body.wide .sheet .plain { display: none; }
 #viewer .viewer-body.pictures::-webkit-scrollbar { display: none; }
 #viewer .slide { flex: 0 0 100%; overflow-x: hidden; overflow-y: auto; overscroll-behavior-y: contain;
   scroll-snap-align: start; scroll-snap-stop: always; display: flex; flex-direction: column; align-items: center; }
-#viewer .slide img { flex: none; max-width: 100%; height: auto; margin: auto 0; }
+#viewer .slide img { flex: none; max-width: 100%; height: auto; margin: auto 0; transform-origin: 0 0; }
+/* Zoomed, a finger moves the picture, not the slide under it. */
+#viewer .slide.zoomed { overflow: hidden; }
+/* Pulled down to close: the chat behind shows through as the picture goes. */
+#viewer.pulling { background: color-mix(in srgb, var(--bg) calc(100% - var(--pull, 0) * 100%), transparent); }
+#viewer.pulling .viewer-body { background: color-mix(in srgb, var(--card) calc(100% - var(--pull, 0) * 100%), transparent); }
+#viewer.pulling header { opacity: calc(1 - var(--pull, 0) * 2); }
 #viewer .slide img:not([src]), #viewer .slide[data-state="failed"] img { display: none; }
 #viewer .slide[data-state="failed"]::after { content: 'Could not be loaded'; margin: auto 0; color: var(--muted); font-size: 14px; }
 #viewer .step {
@@ -2532,6 +2538,11 @@ async function openViewer(kind, name, urlPromise) {
 function closeViewer() {
   viewing += 1;
   pictures = null;
+  Object.assign(zoom, { slide: null, scale: 1, x: 0, y: 0 });
+  touch = null;
+  lastTap = null;
+  $('#viewer').classList.remove('pulling');
+  $('#viewer').style.removeProperty('--pull');
   $('#viewer').classList.remove('many');
   $('#viewer').hidden = true;
   $('#viewerBody').innerHTML = '';
@@ -2579,6 +2590,8 @@ function showPictures(list, at) {
 // The picture now in view: its name on top, its neighbours on their way.
 function pictureAt(at) {
   const { list } = pictures;
+  // The one left behind is whole again when it comes back.
+  if (zoom.slide && zoom.slide !== $('#viewerBody').children[at]) setZoom(zoom.slide, null, 1, 0, 0);
   pictures.at = at;
   $('#viewerTitle').textContent = list[at].name;
   $('#viewerOpen').removeAttribute('href');
@@ -2622,6 +2635,7 @@ function keepPicture() {
   if (!pictures || body.clientWidth === pictures.width) return false;
   pictures.width = body.clientWidth;
   pictures.goal = null;
+  if (zoom.slide) setZoom(zoom.slide, null, 1, 0, 0);
   body.scrollLeft = pictures.at * pictures.width;
   return true;
 }
@@ -2646,6 +2660,160 @@ function stepPicture(by) {
 }
 $('#viewerPrev').addEventListener('click', () => stepPicture(-1));
 $('#viewerNext').addEventListener('click', () => stepPicture(1));
+
+// Zoom as in Photos: two fingers pinch a picture bigger, a double tap zooms in
+// where it lands or back out, and one finger moves a zoomed picture around.
+// The page itself never zooms (the viewport and touch-action see to that), so
+// it is done here, on the picture alone. One that is not zoomed, pulled down
+// from its top, lets go of the screen and the viewer closes.
+const zoom = { slide: null, scale: 1, x: 0, y: 0 };   // the zoomed picture
+let touch = null;     // what the fingers on the picture are doing
+let lastTap = null;   // the tap before, for a double tap
+
+const fingers = (list) => [...list].map((t) => ({ x: t.clientX, y: t.clientY }));
+const middle = ([a, b]) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+const apart = ([a, b]) => Math.hypot(a.x - b.x, a.y - b.y) || 1;
+
+function shownSlide() {
+  const slide = pictures && $('#viewerBody').children[pictures.at];
+  return slide?.dataset.state === 'shown' ? slide : null;
+}
+
+// Where the picture lies as laid out, before any zoom.
+function laidOut(slide) {
+  const box = slide.firstElementChild.getBoundingClientRect();
+  const own = zoom.slide === slide;
+  return { left: box.left - (own ? zoom.x : 0), top: box.top - (own ? zoom.y : 0),
+           width: box.width / (own ? zoom.scale : 1), height: box.height / (own ? zoom.scale : 1) };
+}
+
+function drawZoom(slide, scale, x, y, animate) {
+  const img = slide.firstElementChild;
+  img.style.transition = animate ? 'transform .22s ease-out' : '';
+  img.style.transformOrigin = '';
+  img.style.transform = scale === 1 && !x && !y ? '' : `translate(${x}px, ${y}px) scale(${scale})`;
+}
+
+// Where a zoom comes to rest: the whole picture again below 1.05×, and
+// otherwise no empty band at an edge where it is bigger than the screen.
+function setZoom(slide, base, scale, x, y, animate) {
+  if (scale < 1.05) {
+    drawZoom(slide, 1, 0, 0, animate);
+    slide.classList.remove('zoomed');
+    Object.assign(zoom, { slide: null, scale: 1, x: 0, y: 0 });
+    return;
+  }
+  scale = Math.min(scale, 6);
+  const box = slide.getBoundingClientRect();
+  const fit = (offset, start, size, from, room) => size <= room
+    ? from + (room - size) / 2 - start
+    : Math.min(from - start, Math.max(from + room - size - start, offset));
+  x = fit(x, base.left, base.width * scale, box.left, box.width);
+  y = fit(y, base.top, base.height * scale, box.top, box.height);
+  drawZoom(slide, scale, x, y, animate);
+  slide.classList.add('zoomed');
+  Object.assign(zoom, { slide, scale, x, y });
+}
+
+function drawPull(slide, dx, dy, animate) {
+  const img = slide.firstElementChild;
+  img.style.transition = animate ? 'transform .2s ease-out' : '';
+  img.style.transformOrigin = '50% 50%';
+  img.style.transform = dx || dy ? `translate(${dx}px, ${dy}px) scale(${1 - Math.min(Math.max(dy, 0), 600) / 2000})` : '';
+  $('#viewer').classList.toggle('pulling', dy > 0);
+  $('#viewer').style.setProperty('--pull', Math.min(1, Math.max(dy, 0) / 400));
+}
+
+function pullAway(slide, dx, dy) {
+  const img = slide.firstElementChild;
+  img.style.transition = 'transform .2s ease-in';
+  img.style.transform = `translate(${dx}px, ${dy + innerHeight}px) scale(.8)`;
+  $('#viewer').style.setProperty('--pull', 1);
+  const now = viewing;
+  setTimeout(() => { if (viewing === now) closeViewer(); }, 200);
+}
+
+const viewerBody = $('#viewerBody');
+viewerBody.addEventListener('touchstart', (event) => {
+  const slide = shownSlide();
+  const now = fingers(event.touches);
+  if (!slide || now.length > 2) { touch = null; return; }
+  if (now.length === 2) {
+    // A second finger turns a pull into a pinch.
+    if (touch?.kind === 'pull') drawPull(slide, 0, 0, false);
+    const base = laidOut(slide);
+    const own = zoom.slide === slide;
+    const scale = own ? zoom.scale : 1, mid = middle(now);
+    touch = { kind: 'pinch', slide, base, apart: apart(now), scale,
+              at: { x: (mid.x - base.left - (own ? zoom.x : 0)) / scale, y: (mid.y - base.top - (own ? zoom.y : 0)) / scale } };
+    slide.classList.add('zoomed');
+    return;
+  }
+  touch = { kind: null, slide, base: laidOut(slide), start: now[0], last: now[0], time: event.timeStamp,
+            x: zoom.slide === slide ? zoom.x : 0, y: zoom.slide === slide ? zoom.y : 0 };
+}, { passive: true });
+
+viewerBody.addEventListener('touchmove', (event) => {
+  if (!touch) return;
+  const now = fingers(event.touches);
+  if (touch.kind === 'pinch') {
+    if (now.length < 2) return;
+    event.preventDefault();
+    const mid = middle(now);
+    const scale = Math.max(0.6, Math.min(8, touch.scale * apart(now) / touch.apart));
+    touch.now = { scale, x: mid.x - touch.base.left - scale * touch.at.x, y: mid.y - touch.base.top - scale * touch.at.y };
+    drawZoom(touch.slide, scale, touch.now.x, touch.now.y);
+    return;
+  }
+  const dx = now[0].x - touch.start.x, dy = now[0].y - touch.start.y;
+  touch.last = now[0];
+  // Settled on the first move: once the browser scrolls, it is too late to say no.
+  if (!touch.kind) {
+    if (zoom.slide === touch.slide) touch.kind = 'pan';
+    else if (dy > 0 && dy >= Math.abs(dx) && touch.slide.scrollTop <= 0) touch.kind = 'pull';
+    else touch.kind = 'scroll';
+  }
+  if (touch.kind === 'scroll') return;
+  event.preventDefault();
+  if (touch.kind === 'pan') setZoom(touch.slide, touch.base, zoom.scale, touch.x + dx, touch.y + dy);
+  else if (touch.kind === 'pull') drawPull(touch.slide, dx / 2, dy);
+}, { passive: false });
+
+function endTouch(event) {
+  const t = touch;
+  if (!t) return;
+  if (t.kind === 'pinch') {
+    if (event.touches.length >= 2) return;
+    const n = t.now || { scale: t.scale, x: zoom.x, y: zoom.y };
+    setZoom(t.slide, t.base, n.scale, n.x, n.y, true);
+    lastTap = null;
+    // The finger still down moves the picture, and never swipes to the next.
+    const left = fingers(event.touches)[0];
+    touch = left && { kind: zoom.slide === t.slide ? 'pan' : 'still', slide: t.slide, base: laidOut(t.slide),
+                      start: left, last: left, time: event.timeStamp, x: zoom.x, y: zoom.y };
+    return;
+  }
+  if (event.touches.length) return;
+  touch = null;
+  if (t.kind === 'pull') {
+    const dy = t.last.y - t.start.y;
+    const speed = dy / Math.max(1, event.timeStamp - t.time);
+    if (event.type === 'touchend' && (dy > 120 || (dy > 30 && speed > 0.5))) pullAway(t.slide, (t.last.x - t.start.x) / 2, dy);
+    else drawPull(t.slide, 0, 0, true);
+    return;
+  }
+  if (t.kind || event.type !== 'touchend' || event.timeStamp - t.time > 300) return;
+  // A tap, and one more soon after close by: zoom in there, or back out.
+  const tap = { x: t.start.x, y: t.start.y, time: event.timeStamp };
+  if (lastTap && tap.time - lastTap.time < 350 && Math.hypot(tap.x - lastTap.x, tap.y - lastTap.y) < 40) {
+    lastTap = null;
+    const base = laidOut(t.slide);
+    if (zoom.slide === t.slide) setZoom(t.slide, base, 1, 0, 0, true);
+    else setZoom(t.slide, base, 2.5, -1.5 * (tap.x - base.left), -1.5 * (tap.y - base.top), true);
+  } else lastTap = tap;
+}
+viewerBody.addEventListener('touchend', endTouch);
+viewerBody.addEventListener('touchcancel', endTouch);
 window.addEventListener('keydown', (event) => {
   if (!pictures || $('#viewer').hidden || pictures.list.length < 2) return;
   if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
